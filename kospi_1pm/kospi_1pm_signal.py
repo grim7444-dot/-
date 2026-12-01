@@ -11,7 +11,8 @@ KOSPI200 미니선물 '13시 3시장 일치 신호' 팝업
   청산: 15:15 ~ 15:20 (종가 동시호가 전)
 
 사용법:
-  python kospi_1pm_signal.py            # 13시 신호 창 (13:00 이전이면 기다렸다가 표시)
+  python kospi_1pm_signal.py            # 상주 모드: 하루 종일 창을 띄워두고 13:00 신호, 15:14 청산 알림
+  python kospi_1pm_signal.py --once     # 13시 신호 창 한 번만 (13:00 이전이면 기다렸다가 표시)
   python kospi_1pm_signal.py --exit     # 15:15 청산 알림 창
   python kospi_1pm_signal.py --now      # 시간 상관없이 지금 데이터로 바로 계산 (테스트용)
   python kospi_1pm_signal.py --console  # 창 없이 콘솔에만 출력
@@ -21,7 +22,7 @@ import csv
 import os
 import sys
 import time
-from datetime import datetime, date, timedelta, time as dtime
+from datetime import datetime, timedelta, time as dtime
 
 try:
     from zoneinfo import ZoneInfo
@@ -111,15 +112,21 @@ def compute(day, at=dtime(13, 0)):
 def log_signal(day, sig, rows, ks):
     new = not os.path.exists(LOG_FILE)
     # 같은 날 기록이 있으면 덮어쓰기
-    keep = []
+    keep, prev = [], {}
     if not new:
         with open(LOG_FILE, newline="", encoding="utf-8-sig") as f:
-            keep = [r for r in csv.DictReader(f) if r["date"] != str(day)]
+            for r in csv.DictReader(f):
+                if r["date"] == str(day):
+                    prev = r
+                else:
+                    keep.append(r)
     fields = ["date", "signal", "jpy_chg", "es_chg", "nk_chg", "ks200_1300", "ks200_exit", "paper_pt", "paper_krw"]
     rec = dict(date=str(day), signal=sig,
                jpy_chg=f"{rows[0].get('chg', 0)*100:.3f}", es_chg=f"{rows[1].get('chg', 0)*100:.3f}",
                nk_chg=f"{rows[2].get('chg', 0)*100:.3f}",
-               ks200_1300=(f"{ks['now']:.2f}" if ks.get('now') else ""), ks200_exit="", paper_pt="", paper_krw="")
+               ks200_1300=(f"{ks['now']:.2f}" if ks.get('now') else ""),
+               ks200_exit=prev.get("ks200_exit", ""), paper_pt=prev.get("paper_pt", ""),
+               paper_krw=prev.get("paper_krw", ""))
     keep.append(rec)
     with open(LOG_FILE, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=fields)
@@ -346,13 +353,287 @@ def show_exit_window(day):
     root.mainloop()
 
 
+# ------------------------------------------------------------------ 상주 모드
+SIGNAL_AT = dtime(13, 0, 30)
+EXIT_AT = dtime(15, 14)
+EXIT_POPUP_UNTIL = dtime(16, 0)
+LOCK_PORT = 47613
+
+
+def single_instance():
+    """이미 실행 중이면 None. 같은 PC에서 창이 두 개 뜨는 것 방지."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", LOCK_PORT))
+        s.listen(1)
+        return s
+    except OSError:
+        return None
+
+
+def open_log_file():
+    if not os.path.exists(LOG_FILE):
+        return
+    if sys.platform.startswith("win"):
+        os.startfile(LOG_FILE)  # noqa
+    elif sys.platform == "darwin":
+        os.system(f'open "{LOG_FILE}"')
+    else:
+        os.system(f'xdg-open "{LOG_FILE}" >/dev/null 2>&1 &')
+
+
+def fmt_left(sec):
+    sec = int(max(sec, 0))
+    h, m = divmod(sec // 60, 60)
+    return f"{h}시간 {m}분" if h else f"{m}분 {sec % 60}초"
+
+
+def run_resident():
+    import queue
+    import threading
+    import tkinter as tk
+    from tkinter import messagebox
+
+    lock = single_instance()
+    if lock is None:
+        print("이미 실행 중입니다.")
+        return
+
+    F = font_family()
+    root = tk.Tk()
+    root.title("KOSPI 미니선물 13시 신호")
+    root.configure(bg="white")
+    root.geometry("+60+40")
+    q = queue.Queue()
+
+    # ---- 위젯
+    top = tk.Frame(root, bg="#111827")
+    top.pack(fill="x")
+    clock = tk.Label(top, text="", font=(F, 13, "bold"), fg="white", bg="#111827")
+    clock.pack(side="left", padx=14, pady=8)
+    status = tk.Label(top, text="", font=(F, 12), fg="#fde68a", bg="#111827")
+    status.pack(side="right", padx=14)
+
+    head = tk.Label(root, text="대기", font=(F, 40, "bold"), fg="#9ca3af", bg="white")
+    head.pack(padx=24, pady=(14, 0))
+    sub = tk.Label(root, text="13:00에 USD/JPY · S&P500 선물 · 닛케이 방향을 자동 확인합니다",
+                   font=(F, 11), bg="white", fg="#666", justify="center")
+    sub.pack(padx=20)
+    tbl = tk.Frame(root, bg="white")
+    tbl.pack(padx=20, pady=10)
+    ksl = tk.Label(root, text="", font=(F, 11), bg="white")
+    ksl.pack()
+    notes = tk.Label(root, text="", font=(F, 11, "bold"), bg="white", fg="#b45309", justify="left")
+    notes.pack(padx=20, anchor="w")
+
+    box = tk.LabelFrame(root, text=" 체크리스트 ", font=(F, 11, "bold"), bg="white", padx=10, pady=6)
+    box.pack(fill="x", padx=20, pady=8)
+    checks = []
+    for c in CHECKLIST:
+        v = tk.IntVar()
+        tk.Checkbutton(box, text=c, variable=v, font=(F, 11), bg="white", anchor="w").pack(fill="x")
+        checks.append(v)
+
+    statl = tk.Label(root, text="", font=(F, 10), bg="white", fg="#444")
+    statl.pack()
+    btns = tk.Frame(root, bg="white")
+    btns.pack(pady=(6, 14))
+    ontop = tk.IntVar(value=0)
+
+    st = {"day": None, "final": False, "busy": False, "first_try": None,
+          "next_try": None, "exit_done": False, "result": None}
+
+    def new_day(d):
+        st.update(day=d, final=False, busy=False, first_try=None, next_try=None,
+                  exit_done=False, result=None)
+        for v in checks:
+            v.set(0)
+        head.config(text="대기", fg="#9ca3af")
+        sub.config(text="13:00에 USD/JPY · S&P500 선물 · 닛케이 방향을 자동 확인합니다")
+        for w in tbl.winfo_children():
+            w.destroy()
+        ksl.config(text="")
+        notes.config(text="\n".join("⚠ " + n for n in special_day_notes(d)))
+        rec, allr = read_log(d)
+        statl.config(text=stats(allr))
+        if rec and rec.get("ks200_exit"):
+            st["exit_done"] = True
+
+    def bring_front():
+        root.deiconify()
+        root.lift()
+        root.attributes("-topmost", True)
+        root.bell()
+        root.after(8000, lambda: root.attributes("-topmost", bool(ontop.get())))
+
+    def render(res, preview=False):
+        sig, rows, ready, ks = res
+        head.config(text=sig, fg=SIG_COLOR[sig])
+        msg = {"매수": "3개 모두 상승 → 미니선물 매수", "매도": "3개 모두 하락 → 미니선물 매도",
+               "관망": "방향이 섞임 → 오늘은 거래하지 않음"}[sig]
+        if preview:
+            msg = "[미리보기 - 13:00 전 값, 기록 안 함] " + msg
+        elif not ready:
+            msg += "   ⏳ 일부 데이터 지연 - 30초마다 다시 확인"
+        sub.config(text=f"{msg}\n갱신 {datetime.now(KST):%H:%M:%S}")
+        for w in tbl.winfo_children():
+            w.destroy()
+        for j, h in enumerate(["지표", "기준값(12:00·닛케이 11:30)", "13시 값", "변화"]):
+            tk.Label(tbl, text=h, font=(F, 11, "bold"), bg="#f1f1f1", padx=8, pady=3).grid(row=0, column=j, sticky="nsew")
+        for i, (n, a, b, c, d) in enumerate(fmt_rows(rows), 1):
+            col = "#d62828" if d > 0 else "#1d4ed8" if d < 0 else "#555"
+            for j, v in enumerate([n, a, b, c]):
+                tk.Label(tbl, text=v, font=(F, 12, "bold" if j == 3 else "normal"), bg="white",
+                         fg=col if j == 3 else "black", padx=8, pady=3, anchor="w").grid(row=i, column=j, sticky="w")
+        if ks.get("now"):
+            ksl.config(text=f"KOSPI200 지수 {ks['now']:.2f}  (시가 대비 {(ks['now']/ks['open']-1)*100:+.2f}%)")
+        elif not preview:
+            ksl.config(text="KOSPI200 오늘 데이터 없음 - 휴장일일 수 있습니다")
+
+    def worker(kind, day, at):
+        try:
+            if kind == "exit":
+                k = intraday(KS200, day)
+                ex = float(k.Close.iloc[-1]) if not k.empty else None
+                q.put(("exit", day, update_exit(day, ex) if ex else None))
+            else:
+                q.put((kind, day, compute(day, at)))
+        except Exception as e:
+            q.put(("error", day, str(e)[:80]))
+
+    def start(kind, at=None):
+        st["busy"] = True
+        threading.Thread(target=worker, args=(kind, st["day"], at), daemon=True).start()
+
+    def exit_popup(res):
+        rec, allr = read_log(st["day"])
+        sig = rec["signal"] if rec else (st["result"][0] if st["result"] else "기록 없음")
+        w = tk.Toplevel(root)
+        w.title("청산 알림")
+        w.configure(bg="white")
+        w.attributes("-topmost", True)
+        w.geometry("+120+120")
+        if sig in ("매수", "매도"):
+            t, col = f"⏰ 지금 청산하세요 ({sig} 포지션)", "#b91c1c"
+        else:
+            t, col = f"오늘 신호: {sig} - 포지션 없음", "#555"
+        tk.Label(w, text=t, font=(F, 22, "bold"), fg=col, bg="white").pack(padx=24, pady=(18, 6))
+        lines = ["종가 동시호가(15:20) 전에 미니선물 포지션을 정리하세요."]
+        if res and res[1] is not None:
+            lines.append(f"모의 결과(지수 기준): {res[1]:+.2f}pt  ≈ {res[1]*MULTIPLIER:+,.0f}원 / 1계약")
+        lines.append(stats(allr))
+        tk.Label(w, text="\n".join(lines), font=(F, 12), bg="white", justify="left").pack(padx=24, pady=6)
+        tk.Button(w, text="확인", font=(F, 12), width=12, command=w.destroy).pack(pady=(6, 18))
+        w.bell()
+
+    def handle_queue():
+        while not q.empty():
+            kind, day, res = q.get()
+            st["busy"] = False
+            if day != st["day"]:
+                continue
+            if kind == "error":
+                sub.config(text=f"데이터 오류: {res}  (30초 후 재시도)")
+                st["next_try"] = datetime.now(KST) + timedelta(seconds=30)
+            elif kind == "preview":
+                render(res, preview=True)
+            elif kind == "signal":
+                st["result"] = res
+                render(res)
+                waited = (datetime.now(KST) - st["first_try"]).total_seconds() / 60
+                if res[2] or waited >= MAX_WAIT_MIN:
+                    st["final"] = True
+                    if res[3].get("now"):  # KOSPI 개장일일 때만 기록
+                        log_signal(day, res[0], res[1], res[3])
+                    statl.config(text=stats(read_log(day)[1]))
+                    bring_front()
+                else:
+                    st["next_try"] = datetime.now(KST) + timedelta(seconds=30)
+            elif kind == "exit":
+                st["exit_done"] = True
+                statl.config(text=stats(read_log(day)[1]))
+                if datetime.now(KST).time() < EXIT_POPUP_UNTIL:
+                    bring_front()
+                    exit_popup(res)
+
+    def tick():
+        now = datetime.now(KST)
+        if st["day"] != now.date():
+            new_day(now.date())
+        handle_queue()
+        t = now.time()
+        weekend = now.weekday() >= 5
+        clock.config(text=f"{now:%Y-%m-%d (%a) %H:%M:%S} KST")
+        if weekend:
+            status.config(text="주말 - 월요일 13:00에 다시 확인합니다")
+        elif t < SIGNAL_AT:
+            left = (datetime.combine(now.date(), SIGNAL_AT, KST) - now).total_seconds()
+            status.config(text=f"13시 신호까지 {fmt_left(left)}")
+        elif not st["final"]:
+            status.config(text="13시 신호 확인 중…")
+            if not st["busy"] and (st["next_try"] is None or now >= st["next_try"]):
+                if st["first_try"] is None:
+                    st["first_try"] = now
+                start("signal", dtime(13, 0))
+        elif t < EXIT_AT:
+            left = (datetime.combine(now.date(), EXIT_AT, KST) - now).total_seconds()
+            pos = st["result"][0] if st["result"] else "-"
+            status.config(text=f"오늘 신호 {pos} · 청산 알림까지 {fmt_left(left)}")
+        elif t < dtime(15, 20):
+            status.config(text="⏰ 청산 시간 - 15:20 동시호가 전에 정리")
+        else:
+            status.config(text="오늘 일정 종료 - 다음 영업일 13:00 대기")
+        if (not weekend and st["final"] and not st["exit_done"] and not st["busy"]
+                and t >= EXIT_AT):
+            rec, _ = read_log(now.date())
+            if rec and rec.get("ks200_1300"):
+                start("exit")
+            else:
+                st["exit_done"] = True
+        root.after(1000, tick)
+
+    def preview():
+        now = datetime.now(KST)
+        if now.time() >= SIGNAL_AT or now.weekday() >= 5:
+            return
+        if now.time() < dtime(12, 1):
+            sub.config(text="미리보기는 12:00 이후에 가능합니다")
+            return
+        start("preview", now.time().replace(second=0, microsecond=0))
+
+    def on_close():
+        root.iconify()  # X 버튼은 최소화 (계속 실행)
+
+    def quit_all():
+        if messagebox.askyesno("종료", "종료하면 오늘 13시 신호/청산 알림이 뜨지 않습니다.\n종료할까요?"):
+            lock.close()
+            root.destroy()
+
+    tk.Button(btns, text="미리보기", font=(F, 10), width=9, command=preview).pack(side="left", padx=4)
+    tk.Button(btns, text="기록 열기", font=(F, 10), width=9, command=open_log_file).pack(side="left", padx=4)
+    tk.Checkbutton(btns, text="항상 위", variable=ontop, font=(F, 10), bg="white",
+                   command=lambda: root.attributes("-topmost", bool(ontop.get()))).pack(side="left", padx=4)
+    tk.Button(btns, text="최소화", font=(F, 10), width=9, command=root.iconify).pack(side="left", padx=4)
+    tk.Button(btns, text="종료", font=(F, 10), width=9, command=quit_all).pack(side="left", padx=4)
+    root.protocol("WM_DELETE_WINDOW", on_close)
+
+    tick()
+    root.mainloop()
+
+
 # ------------------------------------------------------------------ main
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--once", action="store_true", help="13시 신호 창 한 번만")
     ap.add_argument("--exit", action="store_true", help="15:15 청산 알림")
     ap.add_argument("--now", action="store_true", help="지금 시각 기준으로 바로 계산(테스트)")
     ap.add_argument("--console", action="store_true", help="창 없이 콘솔 출력")
     a = ap.parse_args()
+
+    if not (a.once or a.exit or a.now or a.console):
+        run_resident()
+        return
 
     now = datetime.now(KST)
     day = now.date()

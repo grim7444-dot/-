@@ -1,0 +1,6 @@
+# rules.py / risk.py / simulate.py는 표준 라이브러리만 쓴다.
+# add_trades.py만 엑셀을 읽으려고 이게 필요하다.
+openpyxl>=3.1.0
+
+# --- development / testing ---
+pytest>=7.4.0

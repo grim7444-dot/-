@@ -13,7 +13,7 @@ echo.
 
 rem ---- find a real Python (py launcher first; "python" may be the Microsoft Store stub)
 set "PY="
-for %%V in (3.13 3.12 3.11 3.10) do (
+for %%V in (3.15 3.14 3.13 3.12 3.11 3.10) do (
   if not defined PY py -%%V -c "import sys" >nul 2>nul && set "PY=py -%%V"
 )
 if not defined PY py -3 -c "import sys" >nul 2>nul && set "PY=py -3"
@@ -24,8 +24,8 @@ echo [1/5] Python:
 %PY% -c "import sys;print('   ', sys.executable, sys.version.split()[0])"
 %PY% -c "import sys;sys.exit(0 if sys.version_info>=(3,9) else 1)"
 if errorlevel 1 goto oldpython
-%PY% -c "import sys;sys.exit(1 if sys.version_info>=(3,14) else 0)"
-if errorlevel 1 echo    NOTE: very new Python. If package install fails, also install Python 3.13 and run this again.
+%PY% -c "import sys;sys.exit(1 if sys.version_info>=(3,16) else 0)"
+if errorlevel 1 echo    NOTE: very new Python. If package install fails, also install Python 3.15 and run this again.
 
 echo [2/5] Installing packages (1-3 min)...
 %PY% -m pip install --upgrade -r requirements.txt

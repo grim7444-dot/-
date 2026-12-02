@@ -10,7 +10,7 @@ echo Running with a visible console. Any error will be printed below.
 echo (If a window says "already running", close the old window with its [Quit] button first.)
 echo.
 set "PY="
-for %%V in (3.13 3.12 3.11 3.10) do (
+for %%V in (3.15 3.14 3.13 3.12 3.11 3.10) do (
   if not defined PY py -%%V -c "import sys" >nul 2>nul && set "PY=py -%%V"
 )
 if not defined PY py -3 -c "import sys" >nul 2>nul && set "PY=py -3"

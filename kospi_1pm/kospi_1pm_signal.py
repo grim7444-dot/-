@@ -195,8 +195,43 @@ def stats(allr):
 
 
 # ------------------------------------------------------------------ 체크리스트
+# ------------------------------------------------------------------ FOMC
+# 연준 공식 일정(federalreserve.gov), 정례회의 발표일(미국 날짜). 발표는 한국 시간 새벽 3~4시.
+FOMC_DATES = ["2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17", "2026-07-29", "2026-09-16",
+              "2026-10-28", "2026-12-09",
+              "2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09", "2027-07-28", "2027-09-15",
+              "2027-10-27", "2027-11-17"]
+# 2013-06~2026-11 KOSPI 일봉: FOMC 반영일 108일 중 68.5% 장중(시가→종가) 하락, 갭상승 시작일 64일 중 79.7%
+FOMC_STATS = "과거 108일 중 68.5% 장중 하락 · 갭상승 출발이면 79.7%"
+
+
+def next_weekday(d):
+    d = d + timedelta(days=1)
+    while d.weekday() >= 5:
+        d += timedelta(days=1)
+    return d
+
+
+def fomc_reaction_day(day):
+    """FOMC 발표(미국 날짜) 다음 한국 평일 = 반영일. 한국 휴장일은 고려하지 않음."""
+    from datetime import date as _date
+    return any(next_weekday(_date.fromisoformat(f)) == day for f in FOMC_DATES)
+
+
+def fomc_notes(day):
+    from datetime import date as _date
+    out = []
+    if fomc_reaction_day(day):
+        out.append(f"오늘은 FOMC 반영일 (새벽 FOMC 발표) - {FOMC_STATS}")
+    elif fomc_reaction_day(next_weekday(day)):
+        out.append("다음 거래일은 FOMC 반영일 - 오늘 밤 미국 FOMC 발표, 포지션 넘기지 않기")
+    if day > _date.fromisoformat(FOMC_DATES[-1]):
+        out.append("FOMC 일정 목록이 끝났습니다 - 프로그램 업데이트 필요")
+    return out
+
+
 def special_day_notes(day):
-    notes = []
+    notes = fomc_notes(day)
     if day.weekday() == 3 and 8 <= day.day <= 14:
         notes.append("오늘은 옵션 만기일(둘째 목요일) - 변동성 큼, 수량 줄이기")
         if day.month in (3, 6, 9, 12):
@@ -307,7 +342,7 @@ def show_signal_window(day, at, do_log=True):
                          fg=col if j == 3 else "black", padx=8, pady=3, anchor="w").grid(row=i, column=j, sticky="w")
         if ks.get("now"):
             ksl.config(text=f"KOSPI200 지수 13시 {ks['now']:.2f}  (시가 대비 {(ks['now']/ks['open']-1)*100:+.2f}%)")
-        notes.config(text="\n".join("⚠ " + n for n in special_day_notes(day)))
+        notes.config(text="\n".join("⚠ " + n for n in special_day_notes(day) if "FOMC" not in n))
         _, allr = read_log(day)
         statl.config(text=stats(allr))
 
@@ -564,6 +599,8 @@ def run_resident():
     status = tk.Label(top, text="", font=(F, 12), fg="#fde68a", bg="#111827")
     status.pack(side="right", padx=14)
 
+    fban = tk.Label(root, text="", font=(F, 13, "bold"), bg="#fff4e5", fg="#b45309", anchor="w",
+                    justify="left", padx=14, pady=8)
     mbox = tk.LabelFrame(root, text=" 오전 신호 · 09:00 시가 진입 → 15:15 청산 ", font=(F, 11, "bold"),
                          bg="white", padx=10, pady=4)
     mbox.pack(fill="x", padx=20, pady=(10, 0))
@@ -611,6 +648,12 @@ def run_resident():
                   m_cut_done=False)
         mhead.config(text="08:30에 확인", fg="#9ca3af")
         mdet.config(text="전날 밤 나스닥100 방향 + 미국 10년물 금리 변화")
+        fn = fomc_notes(d)
+        if fn:
+            fban.config(text="\n".join("⚠ " + x for x in fn))
+            fban.pack(fill="x", padx=20, pady=(10, 0), before=mbox)
+        else:
+            fban.pack_forget()
         for v in checks:
             v.set(0)
         head.config(text="대기", fg="#9ca3af")
@@ -618,7 +661,7 @@ def run_resident():
         for w in tbl.winfo_children():
             w.destroy()
         ksl.config(text="")
-        notes.config(text="\n".join("⚠ " + n for n in special_day_notes(d)))
+        notes.config(text="\n".join("⚠ " + n for n in special_day_notes(d) if "FOMC" not in n))
         rec, allr = read_log(d)
         statl.config(text=stats(allr))
         if rec and rec.get("ks200_exit"):
@@ -749,10 +792,15 @@ def run_resident():
                 why = {"매도": "나스닥 상승 + 금리 급등 → 장중 하락 쪽",
                        "매수": "나스닥 하락 + 금리 급락 → 장중 상승 쪽",
                        "없음": f"조건 불충족 (나스닥·금리가 같은 쪽으로 ±{MORNING_BP:g}bp 이상일 때만)"}[res["signal"]]
+                fomc_day = fomc_reaction_day(day)
+                if fomc_day and res["signal"] == "매수":
+                    why += "\n⚠ FOMC 반영일과 방향이 반대 - 수량 줄이거나 관망 검토"
+                elif fomc_day and res["signal"] == "매도":
+                    why += "\n✔ FOMC 반영일(장중 약세 경향)과 같은 방향"
                 mdet.config(text=f"{why}\n미국 {res['us_date']}: 나스닥100 {res['ndx']*100:+.2f}% · "
                                  f"10년물 {res['bp']:+.1f}bp   |   {m_stats()}")
                 m_log(day, res)
-                if res["signal"] != "없음" and datetime.now(KST).time() < dtime(9, 30):
+                if (res["signal"] != "없음" or fomc_day) and datetime.now(KST).time() < dtime(9, 30):
                     bring_front()
             elif kind == "error":
                 sub.config(text=f"데이터 오류: {res}  (30초 후 재시도)")

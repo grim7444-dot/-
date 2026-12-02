@@ -383,7 +383,9 @@ def show_exit_window(day):
 MORNING_BP = 3.0             # 미국 10년물 금리 하루 변화 기준(bp)
 MORNING_AT = dtime(8, 30)
 M_LOG_FILE = os.path.join(HERE, "morning_log.csv")
-M_FIELDS = ["date", "signal", "us_date", "ndx_pct", "tnx_bp", "ks200_open", "ks200_exit", "paper_pt", "paper_krw"]
+M_FIELDS = ["date", "signal", "us_date", "ndx_pct", "tnx_bp", "ks200_open", "ks200_exit", "paper_pt", "paper_krw", "note"]
+MORNING_CUT = 0.005          # 10:00에 시가 대비 신호 반대로 0.5% 넘게 가 있으면 10시 청산(손절)
+M_CUT_AT = dtime(10, 0, 30)
 
 
 def us_last_two(ticker, day):
@@ -434,7 +436,8 @@ def m_log(day, m):
     rows.append(dict(date=str(day), signal=m["signal"], us_date=str(m["us_date"]),
                      ndx_pct=f"{m['ndx']*100:.2f}", tnx_bp=f"{m['bp']:.1f}",
                      ks200_open=prev.get("ks200_open", ""), ks200_exit=prev.get("ks200_exit", ""),
-                     paper_pt=prev.get("paper_pt", ""), paper_krw=prev.get("paper_krw", "")))
+                     paper_pt=prev.get("paper_pt", ""), paper_krw=prev.get("paper_krw", ""),
+                     note=prev.get("note", "")))
     m_write(rows)
 
 
@@ -444,12 +447,36 @@ def m_update_exit(day, k):
     rec = next((r for r in rows if r["date"] == str(day)), None)
     if not rec or rec["signal"] not in ("매수", "매도") or k is None or k.empty:
         return None
+    if rec.get("note") == "10시 손절" and rec.get("paper_pt"):
+        return rec["signal"] + "(10시 손절)", float(rec["paper_pt"])
     side = 1 if rec["signal"] == "매수" else -1
     op, ex = float(k.Open.iloc[0]), float(k.Close.iloc[-1])
     pt = side * (ex - op)
     rec.update(ks200_open=f"{op:.2f}", ks200_exit=f"{ex:.2f}", paper_pt=f"{pt:.2f}", paper_krw=f"{pt*MULTIPLIER:.0f}")
     m_write(rows)
     return rec["signal"], pt
+
+
+def m_check_cut(day):
+    """오늘 KOSPI200 시가와 10:00 가격."""
+    k = intraday(KS200, day)
+    if k.empty:
+        return None
+    p10, _ = price_at(k, dtime(10, 0))
+    return float(k.Open.iloc[0]), p10
+
+
+def m_cut(day, op, p10):
+    rows = m_read()
+    rec = next((r for r in rows if r["date"] == str(day)), None)
+    if not rec:
+        return None
+    side = 1 if rec["signal"] == "매수" else -1
+    pt = side * (p10 - op)
+    rec.update(ks200_open=f"{op:.2f}", ks200_exit=f"{p10:.2f}", paper_pt=f"{pt:.2f}",
+               paper_krw=f"{pt*MULTIPLIER:.0f}", note="10시 손절")
+    m_write(rows)
+    return pt
 
 
 def m_stats():
@@ -576,11 +603,12 @@ def run_resident():
 
     st = {"day": None, "final": False, "busy": False, "first_try": None,
           "next_try": None, "exit_done": False, "result": None,
-          "m_done": False, "m_busy": False, "m_next": None, "m_sig": None}
+          "m_done": False, "m_busy": False, "m_next": None, "m_sig": None, "m_cut_done": False}
 
     def new_day(d):
         st.update(day=d, final=False, busy=False, first_try=None, next_try=None,
-                  exit_done=False, result=None, m_done=False, m_busy=False, m_next=None, m_sig=None)
+                  exit_done=False, result=None, m_done=False, m_busy=False, m_next=None, m_sig=None,
+                  m_cut_done=False)
         mhead.config(text="08:30에 확인", fg="#9ca3af")
         mdet.config(text="전날 밤 나스닥100 방향 + 미국 10년물 금리 변화")
         for v in checks:
@@ -636,13 +664,15 @@ def run_resident():
                 q.put(("exit", day, (r1, m_update_exit(day, k))))
             elif kind == "morning":
                 q.put(("morning", day, compute_morning(day)))
+            elif kind == "mcut":
+                q.put(("mcut", day, m_check_cut(day)))
             else:
                 q.put((kind, day, compute(day, at)))
         except Exception as e:
-            q.put(("m_error" if kind == "morning" else "error", day, str(e)[:80]))
+            q.put(("m_error" if kind in ("morning", "mcut") else "error", day, str(e)[:80]))
 
     def start(kind, at=None):
-        st["m_busy" if kind == "morning" else "busy"] = True
+        st["m_busy" if kind in ("morning", "mcut") else "busy"] = True
         threading.Thread(target=worker, args=(kind, st["day"], at), daemon=True).start()
 
     def exit_popup(both):
@@ -664,7 +694,7 @@ def run_resident():
         tk.Label(w, text=t, font=(F, 22, "bold"), fg=col, bg="white").pack(padx=24, pady=(18, 6))
         lines = ["종가 동시호가(15:20) 전에 미니선물 포지션을 정리하세요."]
         if mres:
-            lines.append(f"오전 신호 모의(시가→지금): {mres[1]:+.2f}pt  ≈ {mres[1]*MULTIPLIER:+,.0f}원 / 1계약")
+            lines.append(f"오전 신호 모의({'10시 손절' if '손절' in mres[0] else '시가→지금'}): {mres[1]:+.2f}pt  ≈ {mres[1]*MULTIPLIER:+,.0f}원 / 1계약")
         if res and res[1] is not None:
             lines.append(f"13시 신호 모의(13시→지금): {res[1]:+.2f}pt  ≈ {res[1]*MULTIPLIER:+,.0f}원 / 1계약")
         lines.append(m_stats())
@@ -676,12 +706,41 @@ def run_resident():
     def handle_queue():
         while not q.empty():
             kind, day, res = q.get()
-            st["m_busy" if kind in ("morning", "m_error") else "busy"] = False
+            st["m_busy" if kind in ("morning", "mcut", "m_error") else "busy"] = False
             if day != st["day"]:
                 continue
             if kind == "m_error":
                 mdet.config(text=f"미국 데이터 오류: {res} (1분 후 재시도)")
                 st["m_next"] = datetime.now(KST) + timedelta(seconds=60)
+            elif kind == "mcut":
+                st["m_cut_done"] = True
+                if not res or res[1] is None:
+                    continue
+                op, p10 = res
+                side = 1 if st["m_sig"] == "매수" else -1
+                mv = side * (p10 / op - 1)
+                if mv < -MORNING_CUT:
+                    pt = m_cut(day, op, p10)
+                    mhead.config(text="손절", fg="#b91c1c")
+                    mdet.config(text=f"10:00 점검: 시가 {op:.2f} → {p10:.2f} (신호 반대로 {abs(mv)*100:.2f}%)\n"
+                                     f"→ 오전 {st['m_sig']} 포지션 지금 청산 (모의 {pt:+.2f}pt)   |   {m_stats()}")
+                    bring_front()
+                    w = tk.Toplevel(root)
+                    w.title("오전 신호 손절")
+                    w.configure(bg="white")
+                    w.attributes("-topmost", True)
+                    w.geometry("+120+120")
+                    tk.Label(w, text=f"⏰ 오전 {st['m_sig']} 포지션 청산하세요", font=(F, 22, "bold"),
+                             fg="#b91c1c", bg="white").pack(padx=24, pady=(18, 6))
+                    tk.Label(w, text=f"10:00에 시가 대비 신호 반대로 {abs(mv)*100:.2f}% 움직였습니다.\n"
+                                     f"최근 3년 이런 날은 마감까지 들고 가도 대부분 손실(32일 중 2일만 회복).",
+                             font=(F, 12), bg="white", justify="left").pack(padx=24, pady=6)
+                    tk.Button(w, text="확인", font=(F, 12), width=12, command=w.destroy).pack(pady=(6, 18))
+                    w.bell()
+                    st["m_sig"] = st["m_sig"] + "(손절)"
+                else:
+                    mdet.config(text=mdet.cget("text").split("\n")[0] +
+                                f"\n10:00 점검 통과: 시가 대비 신호 방향 {mv*100:+.2f}% → 15:15까지 보유   |   {m_stats()}")
             elif kind == "morning":
                 st["m_done"] = True
                 st["m_sig"] = res["signal"]
@@ -736,6 +795,9 @@ def run_resident():
         if (not weekend and t >= MORNING_AT and not st["m_done"] and not st["m_busy"]
                 and (st["m_next"] is None or now >= st["m_next"])):
             start("morning")
+        if (not weekend and t >= M_CUT_AT and st["m_sig"] in ("매수", "매도") and not st["m_cut_done"]
+                and not st["m_busy"] and t < EXIT_AT):
+            start("mcut")
         mpre = f"오전 {st['m_sig']} · " if st["m_sig"] in ("매수", "매도") else ""
         if weekend:
             status.config(text="주말 - 월요일 08:30에 다시 확인합니다")

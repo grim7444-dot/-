@@ -1,4 +1,9 @@
 @echo off
+rem Re-open this script inside "cmd /k" so the window never closes on an error.
+if /i not "%~1"=="__keep" (
+  start "KOSPI signal" cmd /k call "%~f0" __keep
+  exit /b
+)
 setlocal
 cd /d "%~dp0"
 echo ==================================================
@@ -8,7 +13,10 @@ echo.
 
 rem ---- find a real Python (py launcher first; "python" may be the Microsoft Store stub)
 set "PY="
-py -3 -c "import sys" >nul 2>nul && set "PY=py -3"
+for %%V in (3.13 3.12 3.11 3.10) do (
+  if not defined PY py -%%V -c "import sys" >nul 2>nul && set "PY=py -%%V"
+)
+if not defined PY py -3 -c "import sys" >nul 2>nul && set "PY=py -3"
 if not defined PY python -c "import sys" >nul 2>nul && set "PY=python"
 if not defined PY goto nopython
 
@@ -16,6 +24,8 @@ echo [1/5] Python:
 %PY% -c "import sys;print('   ', sys.executable, sys.version.split()[0])"
 %PY% -c "import sys;sys.exit(0 if sys.version_info>=(3,9) else 1)"
 if errorlevel 1 goto oldpython
+%PY% -c "import sys;sys.exit(1 if sys.version_info>=(3,14) else 0)"
+if errorlevel 1 echo    NOTE: very new Python. If package install fails, also install Python 3.13 and run this again.
 
 echo [2/5] Installing packages (1-3 min)...
 %PY% -m pip install --upgrade -r requirements.txt
@@ -43,7 +53,8 @@ echo Done. Opening the window now...
 start "" "%PYW%" "%~dp0kospi_1pm_signal.py"
 echo If no window appears in 30 seconds, run  run_debug_windows.bat  and send the error text.
 echo.
-pause
+echo.
+echo You can close this window now.
 exit /b 0
 
 :nopython
@@ -52,22 +63,26 @@ echo   1) Install Python from https://www.python.org/downloads/
 echo   2) On the first screen CHECK "Add python.exe to PATH"
 echo   3) Run this file again.
 echo   (Do NOT use the Microsoft Store version.)
-pause
+echo.
+echo You can close this window now.
 exit /b 1
 
 :oldpython
 echo ERROR: Python 3.9 or newer is required. Install the latest from https://www.python.org/downloads/
-pause
+echo.
+echo You can close this window now.
 exit /b 1
 
 :piperror
 echo.
 echo ERROR: package install/check failed. Check the internet connection and the messages above.
-pause
+echo.
+echo You can close this window now.
 exit /b 1
 
 :nopyw
 echo ERROR: pythonw.exe not found next to python.exe (%PYW%).
 echo   Install Python from https://www.python.org/downloads/ (not the Microsoft Store version).
-pause
+echo.
+echo You can close this window now.
 exit /b 1

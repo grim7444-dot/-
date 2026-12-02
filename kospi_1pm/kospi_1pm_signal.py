@@ -22,16 +22,41 @@ import csv
 import os
 import sys
 import time
+import traceback
 from datetime import datetime, timedelta, time as dtime
+
+ERROR_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "error_log.txt")
+
+
+def report_error(exc_text):
+    """pythonw로 실행하면 오류가 화면에 안 보이므로 파일과 팝업으로 알림."""
+    try:
+        with open(ERROR_LOG, "a", encoding="utf-8") as f:
+            f.write(f"\n===== {datetime.now():%Y-%m-%d %H:%M:%S} =====\n{exc_text}")
+    except Exception:
+        pass
+    print(exc_text, file=sys.stderr)
+    try:
+        import tkinter as tk
+        from tkinter import messagebox
+        r = tk.Tk()
+        r.withdraw()
+        messagebox.showerror("KOSPI 신호 프로그램 오류",
+                             exc_text[-1500:] + f"\n\n오류 기록: {ERROR_LOG}\n"
+                             "install_windows.bat 을 다시 실행해 보세요.")
+        r.destroy()
+    except Exception:
+        pass
+
 
 try:
     from zoneinfo import ZoneInfo
     KST = ZoneInfo("Asia/Seoul")
-except Exception:  # pragma: no cover
-    print("tzdata 패키지가 필요합니다: pip install tzdata")
-    raise
-
-import yfinance as yf
+    import yfinance as yf
+except Exception:
+    report_error("필요한 패키지가 없습니다 (yfinance / tzdata).\n"
+                 "install_windows.bat 을 다시 실행하세요.\n\n" + traceback.format_exc())
+    sys.exit(1)
 
 # ------------------------------------------------------------------ 설정
 MULTIPLIER = 50_000          # 미니 KOSPI200 선물 1pt 당 금액(원)
@@ -479,8 +504,23 @@ def run_resident():
 
     lock = single_instance()
     if lock is None:
-        print("이미 실행 중입니다.")
+        import socket
+        try:  # 이미 떠 있는 창에게 '앞으로 나와' 신호
+            c = socket.create_connection(("127.0.0.1", LOCK_PORT), timeout=2)
+            c.close()
+        except OSError:
+            pass
+        try:
+            r = tk.Tk()
+            r.withdraw()
+            messagebox.showinfo("KOSPI 신호", "이미 실행 중입니다. 기존 창을 앞으로 가져왔습니다.\n"
+                                "(작업표시줄도 확인해 보세요)\n\n프로그램을 업데이트했다면 기존 창의 [종료]를 누른 뒤 "
+                                "다시 실행하세요.")
+            r.destroy()
+        except Exception:
+            print("이미 실행 중입니다.")
         return
+    lock.setblocking(False)
 
     F = font_family()
     root = tk.Tk()
@@ -680,6 +720,12 @@ def run_resident():
                     exit_popup(res)
 
     def tick():
+        try:  # 두 번째 실행 시 창을 앞으로
+            c, _ = lock.accept()
+            c.close()
+            bring_front()
+        except OSError:
+            pass
         now = datetime.now(KST)
         if st["day"] != now.date():
             new_day(now.date())
@@ -804,4 +850,10 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception:
+        report_error(traceback.format_exc())
+        sys.exit(1)

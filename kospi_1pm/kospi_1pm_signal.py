@@ -1007,7 +1007,11 @@ def report(phase, day=None):
         sig, rows, ready, ks = compute(day, dtime(13, 0))
         L.insert(0, f"[{day} 13시] 13시 신호: {sig}" + ("" if ready else " (일부 데이터 지연)"))
         for r in rows:
-            L.append(f"{r['name']}: {'확인불가' if 'err' in r else ('▲' if r['dir'] > 0 else '▼' if r['dir'] < 0 else '－') + f' {r['chg']*100:+.3f}%'}")
+            if "err" in r:
+                L.append(f"{r['name']}: 확인불가")
+            else:
+                arrow = "▲" if r["dir"] > 0 else "▼" if r["dir"] < 0 else "－"
+                L.append(f"{r['name']}: {arrow} {r['chg']*100:+.3f}%")
         L.append({"매수": "→ 미니선물 매수, 15:15 청산", "매도": "→ 미니선물 매도, 15:15 청산", "관망": "→ 거래 없음"}[sig])
     elif phase == "exit":
         L.insert(0, f"[{day} 15:08] 청산 알림 - 15:15~15:20 사이 모든 포지션 정리")

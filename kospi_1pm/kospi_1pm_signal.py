@@ -961,6 +961,82 @@ def run_resident():
     root.mainloop()
 
 
+# ------------------------------------------------------------------ 알림 문장 (예약 작업·푸시용)
+def report(phase, day=None):
+    """phase: morning | check10 | pm | exit. 저장 기록 없이 매번 다시 계산해 짧은 한국어 알림 문장을 돌려준다."""
+    day = day or datetime.now(KST).date()
+    if day.weekday() >= 5:
+        return "주말 - 신호 없음"
+    L = []
+    fn = fomc_notes(day)
+    try:
+        m = compute_morning(day)
+    except Exception as e:
+        m = None
+        L.append(f"오전 신호 계산 실패: {str(e)[:60]}")
+    msig = m["signal"] if m else "없음"
+    side = {"매수": 1, "매도": -1}.get(msig, 0)
+    k = intraday(KS200, day)
+    if phase != "morning" and k.empty:
+        return f"[{day}] KOSPI200 오늘 데이터 없음 - 휴장일이거나 데이터 지연"
+
+    if phase == "morning":
+        L.insert(0, f"[{day} 08:35] 오전 신호: {msig}")
+        if m:
+            L.append(f"미국 {m['us_date']}: 나스닥100 {m['ndx']*100:+.2f}% · 10년물 {m['bp']:+.1f}bp")
+            L.append({"매도": "→ 09:00 미니선물 매도, 15:15 청산. 10시에 시가 대비 +0.5% 넘게 오르면 손절",
+                      "매수": "→ 09:00 미니선물 매수, 15:15 청산. 10시에 시가 대비 -0.5% 넘게 내리면 손절",
+                      "없음": "→ 오전 거래 없음 (나스닥·금리가 같은 쪽으로 ±3bp 이상일 때만)"}[msig])
+        L += ["⚠ " + x for x in fn]
+        if fomc_reaction_day(day) and msig == "매수":
+            L.append("⚠ FOMC 반영일(장중 약세 경향)과 방향 반대 - 수량 줄이거나 관망 검토")
+    elif phase == "check10":
+        L.insert(0, f"[{day} 10:05] 10시 점검")
+        if not side:
+            L.append("오전 신호 없음 - 점검할 포지션 없음")
+        else:
+            op, p10 = m_check_cut(day)
+            mv = side*(p10/op-1)
+            if mv < -MORNING_CUT:
+                rev = "매수" if msig == "매도" else "매도"
+                L.append(f"⛔ 손절: 오전 {msig} 포지션 청산. 시가 {op:.2f} → 10시 {p10:.2f} (신호 반대로 {abs(mv)*100:.2f}%)")
+                L.append(f"참고(보류): {rev}로 재진입해 15:15까지 보유 시 과거 32일 중 62.5% 이익, 최근 1.5년 50%")
+            else:
+                L.append(f"✔ 통과: 오전 {msig} 유지. 시가 {op:.2f} → 10시 {p10:.2f} (신호 방향 {mv*100:+.2f}%), 15:15까지 보유")
+    elif phase == "pm":
+        sig, rows, ready, ks = compute(day, dtime(13, 0))
+        L.insert(0, f"[{day} 13시] 13시 신호: {sig}" + ("" if ready else " (일부 데이터 지연)"))
+        for r in rows:
+            L.append(f"{r['name']}: {'확인불가' if 'err' in r else ('▲' if r['dir'] > 0 else '▼' if r['dir'] < 0 else '－') + f' {r['chg']*100:+.3f}%'}")
+        L.append({"매수": "→ 미니선물 매수, 15:15 청산", "매도": "→ 미니선물 매도, 15:15 청산", "관망": "→ 거래 없음"}[sig])
+    elif phase == "exit":
+        L.insert(0, f"[{day} 15:08] 청산 알림 - 15:15~15:20 사이 모든 포지션 정리")
+        now = float(k.Close.iloc[-1]); op = float(k.Open.iloc[0])
+        if side:
+            p10 = price_at(k, dtime(10, 0))[0]
+            if side*(p10/op-1) < -MORNING_CUT:
+                L.append(f"오전 {msig}: 10시 손절 완료 ({side*(p10-op):+.2f}pt)")
+            else:
+                L.append(f"오전 {msig}: 시가 {op:.2f} → 현재 {now:.2f} ({side*(now-op):+.2f}pt) - 지금 청산")
+        sig, rows, ready, ks = compute(day, dtime(13, 0))
+        if sig in ("매수", "매도") and ks.get("now"):
+            s2 = 1 if sig == "매수" else -1
+            L.append(f"13시 {sig}: 13시 {ks['now']:.2f} → 현재 {now:.2f} ({s2*(now-ks['now']):+.2f}pt) - 지금 청산")
+        else:
+            L.append("13시 신호: 관망 (포지션 없음)")
+        L.append("지수 기준 모의 손익, 무료 데이터라 약 15~20분 늦을 수 있음")
+        L += ["⚠ " + x for x in fn if "다음 거래일" in x]
+    if phase in ("check10", "pm", "exit"):
+        try:
+            e = ema_status(day)
+            if e:
+                last = f", 마지막 {e['last'][0]:%H:%M} {'상승' if e['last'][1] > 0 else '하락'} 교차" if e["last"] else ""
+                L.append(f"참고(보류) EMA 5·20: {'매수' if e['state'] > 0 else '매도'} 상태{last} ({e['data_time']:%H:%M} 기준)")
+        except Exception:
+            pass
+    return "\n".join(L)
+
+
 # ------------------------------------------------------------------ main
 def main():
     ap = argparse.ArgumentParser()
@@ -968,8 +1044,14 @@ def main():
     ap.add_argument("--exit", action="store_true", help="15:15 청산 알림")
     ap.add_argument("--now", action="store_true", help="지금 시각 기준으로 바로 계산(테스트)")
     ap.add_argument("--console", action="store_true", help="창 없이 콘솔 출력")
+    ap.add_argument("--report", choices=["morning", "check10", "pm", "exit"], help="알림 문장만 출력(예약 작업용)")
+    ap.add_argument("--date", help="--report 기준 날짜 YYYY-MM-DD (테스트용)")
     a = ap.parse_args()
 
+    if a.report:
+        from datetime import date as _date
+        print(report(a.report, _date.fromisoformat(a.date) if a.date else None))
+        return
     if not (a.once or a.exit or a.now or a.console):
         run_resident()
         return

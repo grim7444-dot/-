@@ -514,6 +514,27 @@ def m_cut(day, op, p10):
     return pt
 
 
+def ema_status(day):
+    """KOSPI200 5분봉 EMA 5·20 상태 (참고·보류 규칙). Yahoo 무료 데이터는 장중 약 15~20분 지연."""
+    d = yf.Ticker(KS200).history(period="5d", interval="5m", auto_adjust=False)
+    if d.empty:
+        return None
+    d.index = d.index.tz_convert(KST)
+    d = d[d.index <= datetime.now(KST) - timedelta(minutes=5)]   # 아직 끝나지 않은 봉 제외
+    c = d.Close
+    sign = (c.ewm(span=5, adjust=False).mean() - c.ewm(span=20, adjust=False).mean()).apply(lambda x: 1 if x > 0 else -1)
+    today = sign[sign.index.date == day]
+    if today.empty:
+        return None
+    prev = sign[sign.index < today.index[0]]
+    seq = ([prev.iloc[-1]] if len(prev) else []) + list(today)
+    times = ([None] if len(prev) else []) + list(today.index)
+    crosses = [(times[i], seq[i]) for i in range(1, len(seq)) if seq[i] != seq[i-1]]
+    return dict(state=int(today.iloc[-1]), crosses=crosses,
+                last=(crosses[-1][0] + timedelta(minutes=5), crosses[-1][1]) if crosses else None,
+                data_time=today.index[-1] + timedelta(minutes=5))
+
+
 def m_stats():
     pts = [float(r["paper_pt"]) for r in m_read() if r.get("paper_pt")]
     if not pts:
@@ -610,6 +631,9 @@ def run_resident():
                     bg="white", fg="#444", justify="left")
     mdet.pack(side="left")
 
+    emal = tk.Label(root, text="EMA 5·20 (5분봉 · 참고/보류): 09:10 이후 5분마다 표시", font=(F, 11),
+                    bg="white", fg="#555", anchor="w", justify="left", wraplength=760)
+    emal.pack(fill="x", padx=24, pady=(4, 0))
     tk.Label(root, text="13시 신호 · 13:00 진입 → 15:15 청산", font=(F, 11, "bold"), bg="white",
              fg="#111").pack(pady=(10, 0))
     head = tk.Label(root, text="대기", font=(F, 40, "bold"), fg="#9ca3af", bg="white")
@@ -640,12 +664,14 @@ def run_resident():
 
     st = {"day": None, "final": False, "busy": False, "first_try": None,
           "next_try": None, "exit_done": False, "result": None,
-          "m_done": False, "m_busy": False, "m_next": None, "m_sig": None, "m_cut_done": False}
+          "m_done": False, "m_busy": False, "m_next": None, "m_sig": None, "m_cut_done": False,
+          "e_busy": False, "e_next": None, "e_last": None}
 
     def new_day(d):
         st.update(day=d, final=False, busy=False, first_try=None, next_try=None,
                   exit_done=False, result=None, m_done=False, m_busy=False, m_next=None, m_sig=None,
-                  m_cut_done=False)
+                  m_cut_done=False, e_busy=False, e_next=None, e_last=None)
+        emal.config(text="EMA 5·20 (5분봉 · 참고/보류): 09:10 이후 5분마다 표시", fg="#555")
         mhead.config(text="08:30에 확인", fg="#9ca3af")
         mdet.config(text="전날 밤 나스닥100 방향 + 미국 10년물 금리 변화")
         fn = fomc_notes(d)
@@ -709,13 +735,16 @@ def run_resident():
                 q.put(("morning", day, compute_morning(day)))
             elif kind == "mcut":
                 q.put(("mcut", day, m_check_cut(day)))
+            elif kind == "ema":
+                q.put(("ema", day, ema_status(day)))
             else:
                 q.put((kind, day, compute(day, at)))
         except Exception as e:
-            q.put(("m_error" if kind in ("morning", "mcut") else "error", day, str(e)[:80]))
+            q.put(("m_error" if kind in ("morning", "mcut") else "e_error" if kind == "ema" else "error",
+                   day, str(e)[:80]))
 
     def start(kind, at=None):
-        st["m_busy" if kind in ("morning", "mcut") else "busy"] = True
+        st["m_busy" if kind in ("morning", "mcut") else "e_busy" if kind == "ema" else "busy"] = True
         threading.Thread(target=worker, args=(kind, st["day"], at), daemon=True).start()
 
     def exit_popup(both):
@@ -749,12 +778,32 @@ def run_resident():
     def handle_queue():
         while not q.empty():
             kind, day, res = q.get()
-            st["m_busy" if kind in ("morning", "mcut", "m_error") else "busy"] = False
+            st["m_busy" if kind in ("morning", "mcut", "m_error") else
+               "e_busy" if kind in ("ema", "e_error") else "busy"] = False
             if day != st["day"]:
                 continue
             if kind == "m_error":
                 mdet.config(text=f"미국 데이터 오류: {res} (1분 후 재시도)")
                 st["m_next"] = datetime.now(KST) + timedelta(seconds=60)
+            elif kind == "e_error":
+                emal.config(text=f"EMA 5·20 (참고/보류): 데이터 오류 {res}", fg="#555")
+            elif kind == "ema":
+                if not res:
+                    continue
+                stt = "매수 상태 (EMA5 > EMA20)" if res["state"] > 0 else "매도 상태 (EMA5 < EMA20)"
+                last = (f" · 마지막 {res['last'][0]:%H:%M} {'상승' if res['last'][1] > 0 else '하락'} 교차"
+                        if res["last"] else "")
+                txt = (f"EMA 5·20 (5분봉 · 참고/보류): {stt} · 오늘 교차 {len(res['crosses'])}회{last}"
+                       f"\n데이터 {res['data_time']:%H:%M}까지 · 무료 데이터는 장중 약 15~20분 늦음, 실시간은 HTS에서 확인")
+                col = "#555"
+                side = {"매수": 1, "매도": -1}.get(st["m_sig"] or "", 0)
+                if res["last"] and side and res["last"][1] == -side and res["last"][0].time() > dtime(9, 5):
+                    txt += f"\n⚠ 오전 {st['m_sig']} 포지션과 반대 방향 교차 - 보류 규칙: 60일 검증에서는 이때 청산이 유리(표본 18일)"
+                    col = "#b45309"
+                    if st["e_last"] != res["last"][0]:
+                        bring_front()
+                st["e_last"] = res["last"][0] if res["last"] else None
+                emal.config(text=txt, fg=col)
             elif kind == "mcut":
                 st["m_cut_done"] = True
                 if not res or res[1] is None:
@@ -775,8 +824,12 @@ def run_resident():
                     w.geometry("+120+120")
                     tk.Label(w, text=f"⏰ 오전 {st['m_sig']} 포지션 청산하세요", font=(F, 22, "bold"),
                              fg="#b91c1c", bg="white").pack(padx=24, pady=(18, 6))
+                    rev = "매수" if st["m_sig"] == "매도" else "매도"
                     tk.Label(w, text=f"10:00에 시가 대비 신호 반대로 {abs(mv)*100:.2f}% 움직였습니다.\n"
-                                     f"최근 3년 이런 날은 마감까지 들고 가도 대부분 손실(32일 중 2일만 회복).",
+                                     f"최근 3년 이런 날은 마감까지 들고 가도 대부분 손실(32일 중 2일만 회복).\n\n"
+                                     f"참고(보류 규칙): 지금 {rev}로 다시 들어가 15:15까지 보유했다면\n"
+                                     f"과거 32일 중 62.5% 이익, 거래당 평균 +0.41%. 단 최근 1.5년은 50%.\n"
+                                     f"중간(11~13시)에 정리하면 대부분 손해였습니다.",
                              font=(F, 12), bg="white", justify="left").pack(padx=24, pady=6)
                     tk.Button(w, text="확인", font=(F, 12), width=12, command=w.destroy).pack(pady=(6, 18))
                     w.bell()
@@ -846,6 +899,10 @@ def run_resident():
         if (not weekend and t >= M_CUT_AT and st["m_sig"] in ("매수", "매도") and not st["m_cut_done"]
                 and not st["m_busy"] and t < EXIT_AT):
             start("mcut")
+        if (not weekend and dtime(9, 10) <= t <= dtime(15, 25) and not st["e_busy"]
+                and (st["e_next"] is None or now >= st["e_next"])):
+            st["e_next"] = now + timedelta(minutes=5)
+            start("ema")
         mpre = f"오전 {st['m_sig']} · " if st["m_sig"] in ("매수", "매도") else ""
         if weekend:
             status.config(text="주말 - 월요일 08:30에 다시 확인합니다")

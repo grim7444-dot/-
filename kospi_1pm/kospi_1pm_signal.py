@@ -447,7 +447,19 @@ def compute_morning(day):
         sig = "매수"
     else:
         sig = "없음"
-    return dict(signal=sig, us_date=d1, ndx=n_ret, bp=bp)
+    # 보류 경고: 전날 한국(KOSPI)이 나스닥100보다 더 많이 빠졌으면 매수 신호 적중률이 크게 낮았음
+    # (KOSPI 일봉 2013~2026: 이런 매수 신호일 96일 적중 49.0%, 그 외 330일 60.6%)
+    kr_ret, warn = None, None
+    try:
+        ks = us_last_two("^KS11", day)          # 오늘 이전 한국 거래일 종가들
+        if len(ks) >= 2:
+            kr_ret = float(ks.iloc[-1] / ks.iloc[-2] - 1)
+            if sig == "매수" and kr_ret < n_ret:
+                warn = (f"전날 한국(KOSPI {kr_ret*100:+.2f}%)이 나스닥100({n_ret*100:+.2f}%)보다 더 빠짐 - "
+                        f"이런 날 매수 신호 과거 적중 49% (평소 61%). 관망 또는 수량 축소 검토 [보류 규칙]")
+    except Exception:
+        pass
+    return dict(signal=sig, us_date=d1, ndx=n_ret, bp=bp, kr_ret=kr_ret, warn=warn)
 
 
 def m_read():
@@ -850,6 +862,8 @@ def run_resident():
                     why += "\n⚠ FOMC 반영일과 방향이 반대 - 수량 줄이거나 관망 검토"
                 elif fomc_day and res["signal"] == "매도":
                     why += "\n✔ FOMC 반영일(장중 약세 경향)과 같은 방향"
+                if res.get("warn"):
+                    why += "\n⚠ " + res["warn"]
                 mdet.config(text=f"{why}\n미국 {res['us_date']}: 나스닥100 {res['ndx']*100:+.2f}% · "
                                  f"10년물 {res['bp']:+.1f}bp   |   {m_stats()}")
                 m_log(day, res)
@@ -990,6 +1004,8 @@ def report(phase, day=None):
         L += ["⚠ " + x for x in fn]
         if fomc_reaction_day(day) and msig == "매수":
             L.append("⚠ FOMC 반영일(장중 약세 경향)과 방향 반대 - 수량 줄이거나 관망 검토")
+        if m and m.get("warn"):
+            L.append("⚠ " + m["warn"])
     elif phase == "check10":
         L.insert(0, f"[{day} 10:05] 10시 점검")
         if not side:

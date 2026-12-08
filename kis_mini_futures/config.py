@@ -34,6 +34,8 @@ class Config:
     allow_short: bool
     poll_seconds: int
     stop_loss_points: float
+    broker: str = "kis"          # "kis" 또는 "kiwoom"
+    kiwoom_account: str = ""     # 비우면 로그인 계좌 중 첫 번째
 
     @property
     def base_url(self) -> str:
@@ -48,7 +50,7 @@ class Config:
             app_secret=os.getenv("KIS_APP_SECRET", ""),
             cano=os.getenv("KIS_CANO", ""),
             acnt_prdt_cd=os.getenv("KIS_ACNT_PRDT_CD", "03"),
-            paper=_bool("KIS_PAPER", True),
+            paper=_bool("PAPER", _bool("KIS_PAPER", True)),
             dry_run=_bool("DRY_RUN", True),
             symbol=os.getenv("SYMBOL", ""),
             fast_ma=int(os.getenv("FAST_MA", "5")),
@@ -58,15 +60,20 @@ class Config:
             allow_short=_bool("ALLOW_SHORT", True),
             poll_seconds=int(os.getenv("POLL_SECONDS", "60")),
             stop_loss_points=float(os.getenv("STOP_LOSS_POINTS", "3.0")),
+            broker=os.getenv("BROKER", "kiwoom").strip().lower(),
+            kiwoom_account=os.getenv("KIWOOM_ACCOUNT", "").strip(),
         )
         cfg.validate()
         return cfg
 
     def validate(self) -> None:
-        missing = [n for n, v in (("KIS_APP_KEY", self.app_key),
-                                  ("KIS_APP_SECRET", self.app_secret),
-                                  ("KIS_CANO", self.cano),
-                                  ("SYMBOL", self.symbol)) if not v]
+        if self.broker not in ("kis", "kiwoom"):
+            raise ValueError("BROKER 는 kis 또는 kiwoom 이어야 합니다")
+        required = [("SYMBOL", self.symbol)]
+        if self.broker == "kis":
+            required += [("KIS_APP_KEY", self.app_key), ("KIS_APP_SECRET", self.app_secret),
+                         ("KIS_CANO", self.cano)]
+        missing = [n for n, v in required if not v]
         if missing:
             raise ValueError(f"필수 설정 누락: {', '.join(missing)} (.env 확인)")
         if self.fast_ma >= self.slow_ma:

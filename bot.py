@@ -1,4 +1,4 @@
-"""미니코스피200 선물 자동매매 봇 (한국투자증권 Open API).
+"""미니코스피200 선물 자동매매 봇 (키움 OpenAPI+ / 한국투자증권 Open API).
 
 사용법:
     python bot.py            # 장중 루프 실행
@@ -39,7 +39,7 @@ def is_expiry_day(d: date) -> bool:
 
 
 class Bot:
-    def __init__(self, cfg: Config, client: KISClient):
+    def __init__(self, cfg: Config, client):
         self.cfg = cfg
         self.client = client
         self.stopped_on: date | None = None  # 손절 발생일: 당일 재진입 금지
@@ -92,7 +92,7 @@ class Bot:
                 raise KISError(f"주문 실패: {res.message}")
 
     def run(self) -> None:
-        log.info("시작: %s / %s / 종목 %s",
+        log.info("시작: %s %s / %s / 종목 %s", self.cfg.broker,
                  "모의투자" if self.cfg.paper else "실전",
                  "DRY_RUN" if self.cfg.dry_run else "실주문", self.cfg.symbol)
         while True:
@@ -102,7 +102,8 @@ class Bot:
                     self.step(now)
                 except KISError as e:
                     log.error("%s", e)
-            time.sleep(self.cfg.poll_seconds)
+            sleep = getattr(self.client, "sleep", time.sleep)  # 키움: Qt 이벤트 처리
+            sleep(self.cfg.poll_seconds)
 
 
 def main() -> None:
@@ -117,7 +118,12 @@ def main() -> None:
     cfg = Config.from_env()
     if not cfg.paper and not cfg.dry_run:
         log.warning("실전 계좌 실주문 모드입니다.")
-    bot = Bot(cfg, KISClient(cfg))
+    if cfg.broker == "kiwoom":
+        from kis_mini_futures.kiwoom import KiwoomClient
+        client = KiwoomClient(cfg)
+    else:
+        client = KISClient(cfg)
+    bot = Bot(cfg, client)
 
     if args.status:
         bot.status()

@@ -976,6 +976,37 @@ def run_resident():
 
 
 # ------------------------------------------------------------------ 알림 문장 (예약 작업·푸시용)
+def day_record(day):
+    """그날 오전·13시 신호 결과를 한 줄 기록(dict)으로. 월간 운용 보고서 자동 갱신용. 지수 기준 pt."""
+    rec = dict(d=str(day), am="없음", amExit="", amPt=None, pm="관망", pmPt=None, open=None, close=None)
+    k = intraday(KS200, day)
+    if k.empty:
+        rec["holiday"] = True
+        return rec
+    op, cl = float(k.Open.iloc[0]), float(k.Close.iloc[-1])
+    rec.update(open=round(op, 2), close=round(cl, 2))
+    try:
+        m = compute_morning(day)
+        rec["am"] = m["signal"]
+        if m.get("warn"):
+            rec["amWarn"] = True
+        side = {"매수": 1, "매도": -1}.get(m["signal"], 0)
+        if side:
+            p10 = price_at(k, dtime(10, 0))[0]
+            if side * (p10 / op - 1) < -MORNING_CUT:
+                rec.update(amExit="10시 손절", amPt=round(side * (p10 - op), 2))
+            else:
+                rec.update(amExit="마감 청산", amPt=round(side * (cl - op), 2))
+    except Exception as e:
+        rec["amErr"] = str(e)[:60]
+    sig, rows, ready, ks = compute(day, dtime(13, 0))
+    rec["pm"] = sig
+    if sig in ("매수", "매도") and ks.get("now"):
+        rec["pmPt"] = round((1 if sig == "매수" else -1) * (cl - ks["now"]), 2)
+        rec["pmEntry"] = round(ks["now"], 2)
+    return rec
+
+
 def report(phase, day=None):
     """phase: morning | check10 | pm | exit. 저장 기록 없이 매번 다시 계산해 짧은 한국어 알림 문장을 돌려준다."""
     day = day or datetime.now(KST).date()
@@ -1064,13 +1095,18 @@ def main():
     ap.add_argument("--exit", action="store_true", help="15:15 청산 알림")
     ap.add_argument("--now", action="store_true", help="지금 시각 기준으로 바로 계산(테스트)")
     ap.add_argument("--console", action="store_true", help="창 없이 콘솔 출력")
-    ap.add_argument("--report", choices=["morning", "check10", "pm", "exit"], help="알림 문장만 출력(예약 작업용)")
+    ap.add_argument("--report", choices=["morning", "check10", "pm", "exit", "json"], help="알림 문장만 출력(예약 작업용), json은 그날 기록 한 줄")
     ap.add_argument("--date", help="--report 기준 날짜 YYYY-MM-DD (테스트용)")
     a = ap.parse_args()
 
     if a.report:
         from datetime import date as _date
-        print(report(a.report, _date.fromisoformat(a.date) if a.date else None))
+        dd = _date.fromisoformat(a.date) if a.date else datetime.now(KST).date()
+        if a.report == "json":
+            import json as _json
+            print(_json.dumps(day_record(dd), ensure_ascii=False))
+        else:
+            print(report(a.report, dd))
         return
     if not (a.once or a.exit or a.now or a.console):
         run_resident()

@@ -526,6 +526,31 @@ def m_cut(day, op, p10):
     return pt
 
 
+# ------------------------------------------------------------------ 코스닥150 선물 15:16 신호
+# 규칙(사용자 제시): 15:16에 코스닥150 선물이 전날 종가보다 높으면 매수, 낮으면 매도 → 15:44 청산.
+# 무료 데이터에 코스닥150 지수·선물이 없어 KODEX 코스닥150 ETF(229200)로 방향을 대신 본다.
+# 간이 점검(최근 약 57거래일, ETF 15:00 가격 → 15:30 종가): 적중 약 58%, 평균 +0.14% (15:44 청산은 검증 못 함)
+KQ_PROXY = "229200.KS"
+KQ_AT = dtime(15, 16)
+KQ_EXIT = dtime(15, 44)
+
+
+def kq_signal(day, at=KQ_AT):
+    """코스닥150(ETF 대리) at 시각 가격과 전 거래일 종가 비교."""
+    k = intraday(KQ_PROXY, day)
+    if k.empty:
+        return None
+    now, t = price_at(k, at)
+    d = yf.Ticker(KQ_PROXY).history(period="15d", interval="1d", auto_adjust=False)
+    d.index = d.index.tz_convert(KST).date
+    prev = d[d.index < day]
+    if now is None or prev.empty:
+        return None
+    pc = float(prev.Close.iloc[-1])
+    sig = "매수" if now > pc else "매도" if now < pc else "관망"
+    return dict(signal=sig, now=now, prev=pc, t=t, chg=now / pc - 1)
+
+
 def ema_status(day):
     """KOSPI200 5분봉 EMA 5·20 상태 (참고·보류 규칙). Yahoo 무료 데이터는 장중 약 15~20분 지연."""
     d = yf.Ticker(KS200).history(period="5d", interval="5m", auto_adjust=False)
@@ -682,6 +707,9 @@ def run_resident(quiet_if_running=False):
     tbl.pack(padx=20, pady=10)
     ksl = tk.Label(root, text="", font=(F, 11), bg="white")
     ksl.pack()
+    kql = tk.Label(root, text="코스닥150 선물 · 15:16 전날 종가 대비 방향 → 15:44 청산", font=(F, 12, "bold"),
+                   bg="#f5f3ff", fg="#555", anchor="w", justify="left", padx=12, pady=6)
+    kql.pack(fill="x", padx=20, pady=(6, 0))
     notes = tk.Label(root, text="", font=(F, 11, "bold"), bg="white", fg="#b45309", justify="left")
     notes.pack(padx=20, anchor="w")
 
@@ -705,12 +733,15 @@ def run_resident(quiet_if_running=False):
     st = {"day": None, "final": False, "busy": False, "first_try": None,
           "next_try": None, "exit_done": False, "result": None,
           "m_done": False, "m_busy": False, "m_next": None, "m_sig": None, "m_cut_done": False,
-          "e_busy": False, "e_next": None, "e_last": None, "p_next": None}
+          "e_busy": False, "e_next": None, "e_last": None, "p_next": None,
+          "kq_done": False, "kq_busy": False, "kq_sig": None, "kq_exit_done": False, "kq_next": None}
 
     def new_day(d):
         st.update(day=d, final=False, busy=False, first_try=None, next_try=None,
                   exit_done=False, result=None, m_done=False, m_busy=False, m_next=None, m_sig=None,
-                  m_cut_done=False, e_busy=False, e_next=None, e_last=None, p_next=None)
+                  m_cut_done=False, e_busy=False, e_next=None, e_last=None, p_next=None,
+                  kq_done=False, kq_busy=False, kq_sig=None, kq_exit_done=False, kq_next=None)
+        kql.config(text="코스닥150 선물 · 15:16 전날 종가 대비 방향 → 15:44 청산", fg="#555")
         emal.config(text="EMA 5·20 (5분봉 · 참고/보류): 09:10 이후 5분마다 표시", fg="#555")
         mhead.config(text="08:30에 확인", fg="#9ca3af")
         mdet.config(text="전날 밤 나스닥100 방향 + 미국 10년물 금리 변화")
@@ -777,14 +808,18 @@ def run_resident(quiet_if_running=False):
                 q.put(("mcut", day, m_check_cut(day)))
             elif kind == "ema":
                 q.put(("ema", day, ema_status(day)))
+            elif kind == "kq":
+                q.put(("kq", day, kq_signal(day, datetime.now(KST).time())))
             else:
                 q.put((kind, day, compute(day, at)))
         except Exception as e:
-            q.put(("m_error" if kind in ("morning", "mcut") else "e_error" if kind == "ema" else "error",
+            q.put(("m_error" if kind in ("morning", "mcut") else "e_error" if kind == "ema"
+                   else "kq_error" if kind == "kq" else "error",
                    day, str(e)[:80]))
 
     def start(kind, at=None):
-        st["m_busy" if kind in ("morning", "mcut") else "e_busy" if kind == "ema" else "busy"] = True
+        st["m_busy" if kind in ("morning", "mcut") else "e_busy" if kind == "ema"
+           else "kq_busy" if kind == "kq" else "busy"] = True
         threading.Thread(target=worker, args=(kind, st["day"], at), daemon=True).start()
 
     def exit_popup(both):
@@ -819,7 +854,8 @@ def run_resident(quiet_if_running=False):
         while not q.empty():
             kind, day, res = q.get()
             st["m_busy" if kind in ("morning", "mcut", "m_error") else
-               "e_busy" if kind in ("ema", "e_error") else "busy"] = False
+               "e_busy" if kind in ("ema", "e_error") else
+               "kq_busy" if kind in ("kq", "kq_error") else "busy"] = False
             if day != st["day"]:
                 continue
             if kind == "m_error":
@@ -827,6 +863,30 @@ def run_resident(quiet_if_running=False):
                 st["m_next"] = datetime.now(KST) + timedelta(seconds=60)
             elif kind == "e_error":
                 emal.config(text=f"EMA 5·20 (참고/보류): 데이터 오류 {res}", fg="#555")
+            elif kind == "kq_error":
+                kql.config(text=f"코스닥150 데이터 오류: {res} (1분 후 재시도)", fg="#b91c1c")
+            elif kind == "kq":
+                st["kq_done"] = True
+                if not res:
+                    kql.config(text="코스닥150 오늘 데이터 없음 - 휴장일이거나 지연, HTS에서 확인", fg="#555")
+                    continue
+                st["kq_sig"] = res["signal"]
+                kql.config(text=f"코스닥150 선물 15:16 신호: {res['signal']}  ·  전날 종가 대비 {res['chg']*100:+.2f}% "
+                                f"(ETF 기준, 데이터 {res['t']:%H:%M}까지)\n→ 15:44 청산 · HTS '전일대비' 부호로 최종 확인",
+                           fg=SIG_COLOR.get(res["signal"], "#555"))
+                bring_front()
+                w = tk.Toplevel(root)
+                w.title("코스닥150 신호")
+                w.configure(bg="white")
+                w.attributes("-topmost", True)
+                w.geometry("+140+140")
+                tk.Label(w, text=f"코스닥150 선물 {res['signal']}", font=(F, 26, "bold"),
+                         fg=SIG_COLOR.get(res["signal"], "#555"), bg="white").pack(padx=24, pady=(18, 6))
+                tk.Label(w, text=f"전날 종가 대비 {res['chg']*100:+.2f}% (무료 데이터 {res['t']:%H:%M}까지, ETF 기준)\n"
+                                 f"HTS에서 코스닥150 선물 '전일대비'가 + 면 매수, - 면 매도\n15:44에 청산 (선물 장 마감 15:45)",
+                         font=(F, 12), bg="white", justify="left").pack(padx=24, pady=6)
+                tk.Button(w, text="확인", font=(F, 12), width=12, command=w.destroy).pack(pady=(6, 18))
+                w.bell()
             elif kind == "ema":
                 if not res:
                     continue
@@ -977,6 +1037,24 @@ def run_resident(quiet_if_running=False):
                 start("exit")
             else:
                 st["exit_done"] = True
+        if (not weekend and KQ_AT <= t < KQ_EXIT and not st["kq_done"] and not st["kq_busy"]
+                and (st["kq_next"] is None or now >= st["kq_next"])):
+            st["kq_next"] = now + timedelta(seconds=60)
+            start("kq")
+        if (not weekend and dtime(15, 41) <= t < dtime(15, 45) and not st["kq_exit_done"]
+                and st["kq_sig"] in ("매수", "매도")):
+            st["kq_exit_done"] = True
+            bring_front()
+            w = tk.Toplevel(root)
+            w.title("코스닥150 청산")
+            w.configure(bg="white")
+            w.attributes("-topmost", True)
+            w.geometry("+140+140")
+            tk.Label(w, text=f"⏰ 코스닥150 {st['kq_sig']} 포지션 15:44 청산", font=(F, 22, "bold"),
+                     fg="#b91c1c", bg="white").pack(padx=24, pady=(18, 6))
+            tk.Label(w, text="선물 장 마감(15:45) 전에 정리하세요.", font=(F, 12), bg="white").pack(padx=24, pady=6)
+            tk.Button(w, text="확인", font=(F, 12), width=12, command=w.destroy).pack(pady=(6, 18))
+            w.bell()
         root.after(1000, tick)
 
     def preview():
@@ -1131,6 +1209,19 @@ def report(phase, day=None):
         if last:
             L.append(f"데이터 {last:%H:%M}까지 (무료 시세라 약 15~20분 늦음)")
         L.append("확정 아님 - 13:00에 HTS로 세 시장 방향을 다시 확인하고 진입")
+    elif phase in ("kq", "kqexit"):
+        r = kq_signal(day, KQ_AT)
+        if r is None:
+            return f"[{day}] 코스닥150 데이터 없음 - 휴장일이거나 데이터 지연"
+        if phase == "kq":
+            L.insert(0, f"[{day} 15:16] 코스닥150 선물 신호: {r['signal']}")
+            L.append(f"코스닥150(ETF 기준) 전날 종가 대비 {r['chg']*100:+.2f}% (데이터 {r['t']:%H:%M}까지)")
+            L.append({"매수": "→ 코스닥150 선물 매수, 15:44 청산", "매도": "→ 코스닥150 선물 매도, 15:44 청산",
+                      "관망": "→ 전날 종가와 같음, 거래 없음"}[r["signal"]])
+            L.append("무료 시세는 약 15~20분 늦음 - HTS에서 코스닥150 선물 '전일대비' 부호로 최종 확인")
+        else:
+            L.insert(0, f"[{day} 15:40] 코스닥150 청산 알림 - 15:44에 정리 (선물 장 마감 15:45)")
+            L.append(f"15:16 신호: {r['signal']} (전날 종가 대비 {r['chg']*100:+.2f}%, 무료 데이터 기준)")
     elif phase == "exit":
         L.insert(0, f"[{day} 15:08] 청산 알림 - 15:15~15:20 사이 모든 포지션 정리")
         now = float(k.Close.iloc[-1]); op = float(k.Open.iloc[0])
@@ -1166,7 +1257,7 @@ def main():
     ap.add_argument("--exit", action="store_true", help="15:15 청산 알림")
     ap.add_argument("--now", action="store_true", help="지금 시각 기준으로 바로 계산(테스트)")
     ap.add_argument("--console", action="store_true", help="창 없이 콘솔 출력")
-    ap.add_argument("--report", choices=["morning", "check10", "preview", "pm", "exit", "json"], help="알림 문장만 출력(예약 작업용), json은 그날 기록 한 줄")
+    ap.add_argument("--report", choices=["morning", "check10", "preview", "pm", "exit", "kq", "kqexit", "json"], help="알림 문장만 출력(예약 작업용), json은 그날 기록 한 줄")
     ap.add_argument("--date", help="--report 기준 날짜 YYYY-MM-DD (테스트용)")
     ap.add_argument("--ensure", action="store_true", help="창이 꺼져 있으면 다시 열기(자동 재시작 점검용)")
     a = ap.parse_args()

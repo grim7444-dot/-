@@ -551,6 +551,146 @@ def kq_signal(day, at=KQ_AT):
     return dict(signal=sig, now=now, prev=pc, t=t, chg=now / pc - 1)
 
 
+# ------------------------------------------------------------------ 큰 기회 규칙 A·B·D (미니코스피)
+# 2001~2026 코스피 일봉 백테스트(겹치지 않는 매매, 비용 0.05% 차감)로 고른 1회 평균 1% 이상 규칙.
+#  A 월말 급락: 월말 마지막 4~2번째 거래일 종가가 20일선보다 3.5%↑ 낮음 → 종가 매수, 5거래일 뒤 종가 청산 (평균 +1.87%, 67%)
+#  B 역행 갭상승: 전날 밤 S&P500 -0.6% 이하인데 코스피 +0.6%↑ 갭상승 → 시가 매수, 다음 날 종가 청산 (평균 +1.67%, 78%)
+#  D 동반 급락: 전날 밤 S&P500 -1.2% 이하 & 코스피 최근 5일 -3.4% 이하 → 시가 매수, 10거래일째 종가 청산 (평균 +1.92%, 62%, 최악 -15%)
+BIG_KR = "^KS11"
+BIG_HOLD = {"A": 5, "B": 2, "D": 10}   # A: 진입일 다음날부터 5거래일, B/D: 진입일 포함 거래일 수
+BIG_NAME = {"A": "A 월말 급락", "B": "B 역행 갭상승", "D": "D 동반 급락"}
+BIG_OPEN_AT = dtime(9, 25)
+BIG_CLOSE_AT = dtime(15, 5)
+# KRX 휴장일(평일). 앞으로의 월말·청산일 계산에만 쓰임 - 매년 확인해서 추가
+KRX_HOLIDAYS = {"2026-12-25", "2026-12-31", "2027-01-01", "2027-02-08", "2027-02-09", "2027-03-01",
+                "2027-05-05", "2027-05-13", "2027-08-16", "2027-09-14", "2027-09-15", "2027-09-16",
+                "2027-10-04", "2027-10-11", "2027-12-31"}
+
+
+def _is_tday(d):
+    return d.weekday() < 5 and d.isoformat() not in KRX_HOLIDAYS
+
+
+def _next_tdays(d, n):
+    out = []
+    while len(out) < n:
+        d = d + timedelta(days=1)
+        if _is_tday(d):
+            out.append(d)
+    return out
+
+
+def big_status(day):
+    """day 기준 A·B·D 상태. 저장 없이 최근 일봉으로 매번 다시 계산.
+    반환: dict(today=날짜 데이터 있음 여부, entries=[(규칙, 진입시점, 청산일)], holds=[(규칙, 진입일, 청산일, 손익%)],
+               exits=[(규칙, 진입일, 손익%)], vals=판단 숫자, ...)"""
+    k = yf.Ticker(BIG_KR).history(period="1y", interval="1d", auto_adjust=False)
+    sp = yf.Ticker("^GSPC").history(period="1y", interval="1d", auto_adjust=False)
+    if k.empty or sp.empty:
+        return None
+    k.index = k.index.tz_localize(None).date
+    sp.index = sp.index.tz_localize(None).date
+    k = k[[d <= day for d in k.index]]
+    k = k[~k.index.duplicated(keep="last")]
+    spr = sp.Close.pct_change()
+    D = list(k.index)
+    C, O = k.Close.values, k.Open.values
+    has_today = bool(D) and D[-1] == day
+    def spx_before(d):
+        x = spr[[i < d for i in spr.index]].dropna()
+        return (float(x.iloc[-1]), x.index[-1]) if len(x) else (None, None)
+    def remaining_in_month(i):
+        d = D[i]
+        n = sum(1 for j in range(i + 1, len(D)) if D[j].month == d.month)
+        if i == len(D) - 1 or D[-1].month == d.month:   # 앞으로 남은 날은 달력으로
+            x = D[-1]
+            while True:
+                x = x + timedelta(days=1)
+                if x.month != d.month:
+                    break
+                if _is_tday(x):
+                    n += 1
+        return n
+    sig = {}   # 규칙 -> [(진입 인덱스, 진입가격 종류)]
+    for i in range(20, len(D)):
+        s1, _ = spx_before(D[i])
+        gap = O[i] / C[i - 1] - 1
+        r5 = C[i - 1] / C[i - 6] - 1
+        ma20 = C[i] / C[i - 19:i + 1].mean() - 1
+        if s1 is not None and s1 <= -0.0064 and gap >= 0.006:
+            sig.setdefault("B", []).append(i)
+        if s1 is not None and s1 <= -0.012 and r5 <= -0.034:
+            sig.setdefault("D", []).append(i)
+        if 1 <= remaining_in_month(i) <= 3 and ma20 <= -0.035:
+            sig.setdefault("A", []).append(i)
+    out = dict(today=has_today, day=day, entries=[], holds=[], exits=[], last=D[-1] if D else None)
+    last = len(D) - 1
+    for r, idxs in sig.items():
+        busy_until = -1
+        for i in idxs:
+            if i <= busy_until:
+                continue
+            # 청산 인덱스: A는 종가 진입 후 5거래일, B/D는 진입일 포함 N거래일
+            ex = i + BIG_HOLD[r] if r == "A" else i + BIG_HOLD[r] - 1
+            busy_until = ex
+            ent = C[i] if r == "A" else O[i]
+            if ex <= last:
+                if ex == last and has_today:
+                    out["exits"].append((r, D[i], (C[ex] / ent - 1) * 100))
+                continue
+            exd = _next_tdays(D[last], ex - last)[-1]
+            pl = (C[last] / ent - 1) * 100
+            if i == last and has_today:
+                out["entries"].append((r, D[i], exd, ent))
+            else:
+                out["holds"].append((r, D[i], exd, pl))
+    if len(D) > 20:
+        s1, sd = spx_before(day if has_today else day + timedelta(days=1))
+        i = last
+        out["vals"] = dict(spx=s1, spx_date=sd,
+                           gap=(O[i] / C[i - 1] - 1) if has_today else None,
+                           r5=(C[i - 1] / C[i - 6] - 1) if has_today else (C[i] / C[i - 5] - 1),
+                           ma20=C[i] / C[i - 19:i + 1].mean() - 1,
+                           rem=remaining_in_month(i) if has_today else None, price=float(C[i]))
+    return out
+
+
+def big_text(day, phase):
+    """phase: open(09:25 B·D 진입 판단) | close(15:05 A 진입 판단 + 오늘 청산)"""
+    b = big_status(day)
+    hh = "09:25" if phase == "open" else "15:05"
+    if b is None or not b["today"]:
+        return f"[{day} {hh}] 큰 기회 규칙: 코스피 오늘 데이터 없음 - 휴장일이거나 데이터 지연"
+    v = b.get("vals", {})
+    L = []
+    ent = [e for e in b["entries"] if (e[0] in ("B", "D")) == (phase == "open")]
+    if ent:
+        for r, d0, exd, px in ent:
+            how = "시가 매수" if r in ("B", "D") else "종가 매수"
+            L.append(f"🔔 {BIG_NAME[r]} 신호 → 미니코스피 {how}, {exd:%m/%d} 종가 청산")
+        if any(e[0] == "D" for e in ent):
+            L.append("  D는 10일 보유 - 진입가 대비 -5%에서 손절 권장 (과거 최악 -15%)")
+    else:
+        L.append("새 신호 없음")
+    if phase == "open":
+        L.insert(0, f"[{day} 09:25] 큰 기회 규칙 B·D (미니코스피)")
+        sp = f"S&P500 {v['spx']*100:+.2f}%" if v.get("spx") is not None else "S&P500 -"
+        L.append(f"{sp} ({v.get('spx_date')}) · 코스피 갭 {v['gap']*100:+.2f}% · 최근 5일 {v['r5']*100:+.2f}%")
+        L.append("B: S&P -0.6%↓ & 갭 +0.6%↑ / D: S&P -1.2%↓ & 5일 -3.4%↓")
+    else:
+        L.insert(0, f"[{day} 15:05] 큰 기회 규칙 A + 청산 (미니코스피)")
+        rem = v.get("rem")
+        win = "월말 진입 구간" if rem is not None and 1 <= rem <= 3 else "월말 구간 아님"
+        L.append(f"{win} · 코스피 20일선 대비 {v['ma20']*100:+.2f}% (기준 -3.5%, 무료 데이터 15~20분 지연)")
+        if ent:
+            L.append("  A는 15:15쯤 HTS에서 20일선 대비 -3.5% 이하인지 다시 보고 마감 전 매수")
+        for r, d0, pl in b["exits"]:
+            L.append(f"⏰ {BIG_NAME[r]} ({d0:%m/%d} 진입) 오늘 종가 청산 · 지수 기준 {pl:+.2f}%")
+    for r, d0, exd, pl in b["holds"]:
+        L.append(f"보유 중: {BIG_NAME[r]} {d0:%m/%d} 진입 → {exd:%m/%d} 청산 예정 · 지금 {pl:+.2f}%")
+    return "\n".join(L)
+
+
 def ema_status(day):
     """KOSPI200 5분봉 EMA 5·20 상태 (참고·보류 규칙). Yahoo 무료 데이터는 장중 약 15~20분 지연."""
     d = yf.Ticker(KS200).history(period="5d", interval="5m", auto_adjust=False)
@@ -710,6 +850,10 @@ def run_resident(quiet_if_running=False):
     kql = tk.Label(root, text="코스닥150 선물 · 15:16 전날 종가 대비 방향 → 15:44 청산", font=(F, 12, "bold"),
                    bg="#f5f3ff", fg="#555", anchor="w", justify="left", padx=12, pady=6)
     kql.pack(fill="x", padx=20, pady=(6, 0))
+    BIG_IDLE = "큰 기회 규칙 A·B·D (미니코스피) · 09:25 B·D 판단 · 15:05 A 판단·청산"
+    bigl = tk.Label(root, text=BIG_IDLE, font=(F, 11), bg="#fff7ed", fg="#555", anchor="w", justify="left",
+                    padx=12, pady=6)
+    bigl.pack(fill="x", padx=20, pady=(6, 0))
     notes = tk.Label(root, text="", font=(F, 11, "bold"), bg="white", fg="#b45309", justify="left")
     notes.pack(padx=20, anchor="w")
 
@@ -734,13 +878,16 @@ def run_resident(quiet_if_running=False):
           "next_try": None, "exit_done": False, "result": None,
           "m_done": False, "m_busy": False, "m_next": None, "m_sig": None, "m_cut_done": False,
           "e_busy": False, "e_next": None, "e_last": None, "p_next": None,
-          "kq_done": False, "kq_busy": False, "kq_sig": None, "kq_exit_done": False, "kq_next": None}
+          "kq_done": False, "kq_busy": False, "kq_sig": None, "kq_exit_done": False, "kq_next": None,
+          "big_open_done": False, "big_close_done": False, "big_busy": False, "big_next": None}
 
     def new_day(d):
         st.update(day=d, final=False, busy=False, first_try=None, next_try=None,
                   exit_done=False, result=None, m_done=False, m_busy=False, m_next=None, m_sig=None,
                   m_cut_done=False, e_busy=False, e_next=None, e_last=None, p_next=None,
-                  kq_done=False, kq_busy=False, kq_sig=None, kq_exit_done=False, kq_next=None)
+                  kq_done=False, kq_busy=False, kq_sig=None, kq_exit_done=False, kq_next=None,
+                  big_open_done=False, big_close_done=False, big_busy=False, big_next=None)
+        bigl.config(text=BIG_IDLE, fg="#555")
         kql.config(text="코스닥150 선물 · 15:16 전날 종가 대비 방향 → 15:44 청산", fg="#555")
         emal.config(text="EMA 5·20 (5분봉 · 참고/보류): 09:10 이후 5분마다 표시", fg="#555")
         mhead.config(text="08:30에 확인", fg="#9ca3af")
@@ -810,16 +957,18 @@ def run_resident(quiet_if_running=False):
                 q.put(("ema", day, ema_status(day)))
             elif kind == "kq":
                 q.put(("kq", day, kq_signal(day, datetime.now(KST).time())))
+            elif kind == "big":
+                q.put(("big", day, (at, big_text(day, at))))
             else:
                 q.put((kind, day, compute(day, at)))
         except Exception as e:
             q.put(("m_error" if kind in ("morning", "mcut") else "e_error" if kind == "ema"
-                   else "kq_error" if kind == "kq" else "error",
+                   else "kq_error" if kind == "kq" else "big_error" if kind == "big" else "error",
                    day, str(e)[:80]))
 
     def start(kind, at=None):
         st["m_busy" if kind in ("morning", "mcut") else "e_busy" if kind == "ema"
-           else "kq_busy" if kind == "kq" else "busy"] = True
+           else "kq_busy" if kind == "kq" else "big_busy" if kind == "big" else "busy"] = True
         threading.Thread(target=worker, args=(kind, st["day"], at), daemon=True).start()
 
     def exit_popup(both):
@@ -855,7 +1004,8 @@ def run_resident(quiet_if_running=False):
             kind, day, res = q.get()
             st["m_busy" if kind in ("morning", "mcut", "m_error") else
                "e_busy" if kind in ("ema", "e_error") else
-               "kq_busy" if kind in ("kq", "kq_error") else "busy"] = False
+               "kq_busy" if kind in ("kq", "kq_error") else
+               "big_busy" if kind in ("big", "big_error") else "busy"] = False
             if day != st["day"]:
                 continue
             if kind == "m_error":
@@ -863,6 +1013,26 @@ def run_resident(quiet_if_running=False):
                 st["m_next"] = datetime.now(KST) + timedelta(seconds=60)
             elif kind == "e_error":
                 emal.config(text=f"EMA 5·20 (참고/보류): 데이터 오류 {res}", fg="#555")
+            elif kind == "big_error":
+                bigl.config(text=f"큰 기회 규칙 데이터 오류: {res} (1분 후 재시도)", fg="#b91c1c")
+            elif kind == "big":
+                ph, txt = res
+                if "데이터 없음" in txt:
+                    bigl.config(text=txt + " (1분 후 재시도)", fg="#555")
+                    continue
+                st["big_open_done" if ph == "open" else "big_close_done"] = True
+                hot = ("🔔" in txt) or ("⏰" in txt)
+                bigl.config(text=txt, fg="#b45309" if hot else "#333")
+                if hot:
+                    bring_front()
+                    w = tk.Toplevel(root)
+                    w.title("큰 기회 규칙")
+                    w.configure(bg="white")
+                    w.attributes("-topmost", True)
+                    w.geometry("+160+160")
+                    tk.Label(w, text=txt, font=(F, 13), bg="white", justify="left").pack(padx=24, pady=(18, 6))
+                    tk.Button(w, text="확인", font=(F, 12), width=12, command=w.destroy).pack(pady=(6, 18))
+                    w.bell()
             elif kind == "kq_error":
                 kql.config(text=f"코스닥150 데이터 오류: {res} (1분 후 재시도)", fg="#b91c1c")
             elif kind == "kq":
@@ -1037,6 +1207,11 @@ def run_resident(quiet_if_running=False):
                 start("exit")
             else:
                 st["exit_done"] = True
+        for ph, t0, t1 in (("open", BIG_OPEN_AT, dtime(10, 30)), ("close", BIG_CLOSE_AT, dtime(15, 40))):
+            if (not weekend and t0 <= t < t1 and not st[f"big_{ph}_done"] and not st["big_busy"]
+                    and (st["big_next"] is None or now >= st["big_next"])):
+                st["big_next"] = now + timedelta(seconds=60)
+                start("big", ph)
         if (not weekend and KQ_AT <= t < KQ_EXIT and not st["kq_done"] and not st["kq_busy"]
                 and (st["kq_next"] is None or now >= st["kq_next"])):
             st["kq_next"] = now + timedelta(seconds=60)
@@ -1146,6 +1321,8 @@ def report(phase, day=None):
     day = day or datetime.now(KST).date()
     if day.weekday() >= 5:
         return "주말 - 신호 없음"
+    if phase in ("bigopen", "bigclose"):
+        return big_text(day, "open" if phase == "bigopen" else "close")
     L = []
     fn = fomc_notes(day)
     try:
@@ -1257,7 +1434,7 @@ def main():
     ap.add_argument("--exit", action="store_true", help="15:15 청산 알림")
     ap.add_argument("--now", action="store_true", help="지금 시각 기준으로 바로 계산(테스트)")
     ap.add_argument("--console", action="store_true", help="창 없이 콘솔 출력")
-    ap.add_argument("--report", choices=["morning", "check10", "preview", "pm", "exit", "kq", "kqexit", "json"], help="알림 문장만 출력(예약 작업용), json은 그날 기록 한 줄")
+    ap.add_argument("--report", choices=["morning", "check10", "preview", "pm", "exit", "kq", "kqexit", "bigopen", "bigclose", "json"], help="알림 문장만 출력(예약 작업용), json은 그날 기록 한 줄")
     ap.add_argument("--date", help="--report 기준 날짜 YYYY-MM-DD (테스트용)")
     ap.add_argument("--ensure", action="store_true", help="창이 꺼져 있으면 다시 열기(자동 재시작 점검용)")
     a = ap.parse_args()

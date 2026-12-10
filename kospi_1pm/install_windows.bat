@@ -48,6 +48,10 @@ echo [5/5] Adding to Startup (opens when you log in)...
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0make_startup_shortcut.ps1" -Pyw "%PYW%"
 if errorlevel 1 echo    WARNING: could not create Startup shortcut. The window will still open now.
 
+echo [+] Keep-alive: reopen the window every 10 minutes if it was closed...
+schtasks /Create /F /SC MINUTE /MO 10 /TN "KOSPI_Signal_KeepAlive" /TR "\"%PYW%\" \"%~dp0kospi_1pm_signal.py\" --ensure" >nul
+if errorlevel 1 echo    WARNING: could not create keep-alive task. The window still opens at login.
+
 echo.
 echo Done. Opening the window now...
 start "" "%PYW%" "%~dp0kospi_1pm_signal.py"

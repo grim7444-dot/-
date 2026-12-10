@@ -585,19 +585,44 @@ def open_log_file():
         os.system(f'xdg-open "{LOG_FILE}" >/dev/null 2>&1 &')
 
 
+SETTINGS_FILE = os.path.join(HERE, "settings.json")
+
+
+def load_settings():
+    import json
+    d = {"ontop": 1, "compact": 0}
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            d.update(json.load(f))
+    except Exception:
+        pass
+    return d
+
+
+def save_settings(d):
+    import json
+    try:
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+    except Exception:
+        pass
+
+
 def fmt_left(sec):
     sec = int(max(sec, 0))
     h, m = divmod(sec // 60, 60)
     return f"{h}시간 {m}분" if h else f"{m}분 {sec % 60}초"
 
 
-def run_resident():
+def run_resident(quiet_if_running=False):
     import queue
     import threading
     import tkinter as tk
     from tkinter import messagebox
 
     lock = single_instance()
+    if lock is None and quiet_if_running:  # 자동 재시작 점검: 이미 떠 있으면 조용히 끝
+        return
     if lock is None:
         import socket
         try:  # 이미 떠 있는 창에게 '앞으로 나와' 신호
@@ -672,17 +697,20 @@ def run_resident():
     statl.pack()
     btns = tk.Frame(root, bg="white")
     btns.pack(pady=(6, 14))
-    ontop = tk.IntVar(value=0)
+    cfg = load_settings()
+    ontop = tk.IntVar(value=int(cfg.get("ontop", 1)))
+    compact = tk.IntVar(value=int(cfg.get("compact", 0)))
+    root.attributes("-topmost", bool(ontop.get()))
 
     st = {"day": None, "final": False, "busy": False, "first_try": None,
           "next_try": None, "exit_done": False, "result": None,
           "m_done": False, "m_busy": False, "m_next": None, "m_sig": None, "m_cut_done": False,
-          "e_busy": False, "e_next": None, "e_last": None}
+          "e_busy": False, "e_next": None, "e_last": None, "p_next": None}
 
     def new_day(d):
         st.update(day=d, final=False, busy=False, first_try=None, next_try=None,
                   exit_done=False, result=None, m_done=False, m_busy=False, m_next=None, m_sig=None,
-                  m_cut_done=False, e_busy=False, e_next=None, e_last=None)
+                  m_cut_done=False, e_busy=False, e_next=None, e_last=None, p_next=None)
         emal.config(text="EMA 5·20 (5분봉 · 참고/보류): 09:10 이후 5분마다 표시", fg="#555")
         mhead.config(text="08:30에 확인", fg="#9ca3af")
         mdet.config(text="전날 밤 나스닥100 방향 + 미국 10년물 금리 변화")
@@ -923,6 +951,11 @@ def run_resident():
         elif t < SIGNAL_AT:
             left = (datetime.combine(now.date(), SIGNAL_AT, KST) - now).total_seconds()
             status.config(text=f"{mpre}13시 신호까지 {fmt_left(left)}")
+            # 12:01~13:00: 지금 시점 신호(미리보기)를 1분마다 자동 갱신
+            if (t >= dtime(12, 1) and not st["busy"]
+                    and (st["p_next"] is None or now >= st["p_next"])):
+                st["p_next"] = now + timedelta(seconds=60)
+                start("preview", t.replace(second=0, microsecond=0))
         elif not st["final"]:
             status.config(text="13시 신호 확인 중…")
             if not st["busy"] and (st["next_try"] is None or now >= st["next_try"]):
@@ -955,21 +988,44 @@ def run_resident():
             return
         start("preview", now.time().replace(second=0, microsecond=0))
 
-    def on_close():
-        root.iconify()  # X 버튼은 최소화 (계속 실행)
+    def on_close():  # X 버튼: 창을 닫지 않고 그대로 보여줌
+        sub_old = status.cget("text")
+        status.config(text="창은 항상 표시됩니다 · 숨기려면 [최소화], 끄려면 [종료]")
+        root.after(4000, lambda: status.config(text=sub_old))
 
     def quit_all():
-        if messagebox.askyesno("종료", "종료하면 오늘 13시 신호/청산 알림이 뜨지 않습니다.\n종료할까요?"):
+        if messagebox.askyesno("종료", "종료할까요?\n\n자동 재시작이 켜져 있으면 10분 안에 다시 열립니다.\n완전히 끄려면 uninstall_windows.bat 을 실행하세요."):
             lock.close()
             root.destroy()
 
-    tk.Button(btns, text="미리보기", font=(F, 10), width=9, command=preview).pack(side="left", padx=4)
+    tk.Button(btns, text="지금 확인", font=(F, 10), width=9, command=preview).pack(side="left", padx=4)
     tk.Button(btns, text="기록 열기", font=(F, 10), width=9, command=open_log_file).pack(side="left", padx=4)
+    def set_ontop():
+        root.attributes("-topmost", bool(ontop.get()))
+        cfg["ontop"] = ontop.get()
+        save_settings(cfg)
+
+    def apply_compact(save=True):
+        """작게: 체크리스트·통계·EMA 줄을 숨겨 창 높이를 줄임."""
+        for w in (emal, box, statl):
+            w.pack_forget()
+        if not compact.get():
+            emal.pack(fill="x", padx=24, pady=(4, 0), after=mbox)
+            statl.pack(before=btns)
+            box.pack(fill="x", padx=20, pady=8, before=statl)
+        if save:
+            cfg["compact"] = compact.get()
+            save_settings(cfg)
+
     tk.Checkbutton(btns, text="항상 위", variable=ontop, font=(F, 10), bg="white",
-                   command=lambda: root.attributes("-topmost", bool(ontop.get()))).pack(side="left", padx=4)
+                   command=set_ontop).pack(side="left", padx=4)
+    tk.Checkbutton(btns, text="작게", variable=compact, font=(F, 10), bg="white",
+                   command=apply_compact).pack(side="left", padx=4)
     tk.Button(btns, text="최소화", font=(F, 10), width=9, command=root.iconify).pack(side="left", padx=4)
     tk.Button(btns, text="종료", font=(F, 10), width=9, command=quit_all).pack(side="left", padx=4)
     root.protocol("WM_DELETE_WINDOW", on_close)
+    if compact.get():
+        apply_compact(save=False)
 
     tick()
     root.mainloop()
@@ -1097,6 +1153,7 @@ def main():
     ap.add_argument("--console", action="store_true", help="창 없이 콘솔 출력")
     ap.add_argument("--report", choices=["morning", "check10", "pm", "exit", "json"], help="알림 문장만 출력(예약 작업용), json은 그날 기록 한 줄")
     ap.add_argument("--date", help="--report 기준 날짜 YYYY-MM-DD (테스트용)")
+    ap.add_argument("--ensure", action="store_true", help="창이 꺼져 있으면 다시 열기(자동 재시작 점검용)")
     a = ap.parse_args()
 
     if a.report:
@@ -1109,7 +1166,7 @@ def main():
             print(report(a.report, dd))
         return
     if not (a.once or a.exit or a.now or a.console):
-        run_resident()
+        run_resident(quiet_if_running=a.ensure)
         return
 
     now = datetime.now(KST)

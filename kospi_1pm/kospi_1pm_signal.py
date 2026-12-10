@@ -1064,7 +1064,7 @@ def day_record(day):
 
 
 def report(phase, day=None):
-    """phase: morning | check10 | pm | exit. 저장 기록 없이 매번 다시 계산해 짧은 한국어 알림 문장을 돌려준다."""
+    """phase: morning | check10 | preview | pm | exit. 저장 기록 없이 매번 다시 계산해 짧은 한국어 알림 문장을 돌려준다."""
     day = day or datetime.now(KST).date()
     if day.weekday() >= 5:
         return "주말 - 신호 없음"
@@ -1116,6 +1116,21 @@ def report(phase, day=None):
                 arrow = "▲" if r["dir"] > 0 else "▼" if r["dir"] < 0 else "－"
                 L.append(f"{r['name']}: {arrow} {r['chg']*100:+.3f}%")
         L.append({"매수": "→ 미니선물 매수, 15:15 청산", "매도": "→ 미니선물 매도, 15:15 청산", "관망": "→ 거래 없음"}[sig])
+    elif phase == "preview":
+        nowt = datetime.now(KST)
+        at = min(dtime(13, 0), nowt.time().replace(second=0, microsecond=0)) if nowt.date() == day else dtime(13, 0)
+        sig, rows, ready, ks = compute(day, at)
+        last = max((r["t1"] for r in rows if "t1" in r), default=None)
+        L.insert(0, f"[{day} {at:%H:%M}] 13시 신호 미리보기: 지금이면 {sig}")
+        for r in rows:
+            if "err" in r:
+                L.append(f"{r['name']}: 확인불가")
+            else:
+                arrow = "▲" if r["dir"] > 0 else "▼" if r["dir"] < 0 else "－"
+                L.append(f"{r['name']}: {arrow} {r['chg']*100:+.3f}%")
+        if last:
+            L.append(f"데이터 {last:%H:%M}까지 (무료 시세라 약 15~20분 늦음)")
+        L.append("확정 아님 - 13:00에 HTS로 세 시장 방향을 다시 확인하고 진입")
     elif phase == "exit":
         L.insert(0, f"[{day} 15:08] 청산 알림 - 15:15~15:20 사이 모든 포지션 정리")
         now = float(k.Close.iloc[-1]); op = float(k.Open.iloc[0])
@@ -1151,7 +1166,7 @@ def main():
     ap.add_argument("--exit", action="store_true", help="15:15 청산 알림")
     ap.add_argument("--now", action="store_true", help="지금 시각 기준으로 바로 계산(테스트)")
     ap.add_argument("--console", action="store_true", help="창 없이 콘솔 출력")
-    ap.add_argument("--report", choices=["morning", "check10", "pm", "exit", "json"], help="알림 문장만 출력(예약 작업용), json은 그날 기록 한 줄")
+    ap.add_argument("--report", choices=["morning", "check10", "preview", "pm", "exit", "json"], help="알림 문장만 출력(예약 작업용), json은 그날 기록 한 줄")
     ap.add_argument("--date", help="--report 기준 날짜 YYYY-MM-DD (테스트용)")
     ap.add_argument("--ensure", action="store_true", help="창이 꺼져 있으면 다시 열기(자동 재시작 점검용)")
     a = ap.parse_args()

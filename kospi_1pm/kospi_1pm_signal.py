@@ -421,6 +421,13 @@ M_LOG_FILE = os.path.join(HERE, "morning_log.csv")
 M_FIELDS = ["date", "signal", "us_date", "ndx_pct", "tnx_bp", "ks200_open", "ks200_exit", "paper_pt", "paper_krw", "note"]
 MORNING_CUT = 0.005          # 10:00에 시가 대비 신호 반대로 0.5% 넘게 가 있으면 10시 청산(손절)
 M_CUT_AT = dtime(10, 0, 30)
+# 보조 신호(정식 신호가 '없음'일 때만, 절반 수량 권장). KOSPI 일봉 2010~2026 점검, 비용 0.02% 차감:
+#  ① 나스닥·금리 같은 방향인데 금리 2~3bp: 336회 52.7%, 평균 +0.05% (2023~ 70회 61%)
+#  ② 금리만 ±8bp 이상 크게 움직임(나스닥은 반대 방향): 215회 58.1%, 평균 +0.24% (2020 이전 64회 59%, 이후 151회 58%)
+#  ①+② 합계 연 32회 54.8%, 평균 +0.12%. 정식+보조 합계 연 107회 55.2% (정식만 연 75회 55.3%)
+#  KOSPI200 시간봉 최근 3년: ① 60회 58%, ② 42회 55% 평균 +0.29%
+WEAK_BP = 2.0
+BIG_BP = 8.0
 
 
 def us_last_two(ticker, day):
@@ -447,6 +454,16 @@ def compute_morning(day):
         sig = "매수"
     else:
         sig = "없음"
+    weak, weak_why = None, None
+    if sig == "없음":
+        if n_ret > 0 and bp >= WEAK_BP:
+            weak, weak_why = "매도", f"나스닥 상승·금리 {bp:+.1f}bp (정식 기준 3bp 미달)"
+        elif n_ret < 0 and bp <= -WEAK_BP:
+            weak, weak_why = "매수", f"나스닥 하락·금리 {bp:+.1f}bp (정식 기준 3bp 미달)"
+        elif bp >= BIG_BP:
+            weak, weak_why = "매도", f"금리 급등 {bp:+.1f}bp (±{BIG_BP:g}bp 이상)"
+        elif bp <= -BIG_BP:
+            weak, weak_why = "매수", f"금리 급락 {bp:+.1f}bp (±{BIG_BP:g}bp 이상)"
     # 보류 경고: 전날 한국(KOSPI)이 나스닥100보다 더 많이 빠졌으면 매수 신호 적중률이 크게 낮았음
     # (KOSPI 일봉 2013~2026: 이런 매수 신호일 96일 적중 49.0%, 그 외 330일 60.6%)
     kr_ret, warn = None, None
@@ -459,7 +476,7 @@ def compute_morning(day):
                         f"이런 날 매수 신호 과거 적중 49% (평소 61%). 관망 또는 수량 축소 검토 [보류 규칙]")
     except Exception:
         pass
-    return dict(signal=sig, us_date=d1, ndx=n_ret, bp=bp, kr_ret=kr_ret, warn=warn)
+    return dict(signal=sig, us_date=d1, ndx=n_ret, bp=bp, kr_ret=kr_ret, warn=warn, weak=weak, weak_why=weak_why)
 
 
 def m_read():
@@ -1297,6 +1314,8 @@ def day_record(day):
     try:
         m = compute_morning(day)
         rec["am"] = m["signal"]
+        if m.get("weak"):
+            rec["amWeak"] = m["weak"]
         if m.get("warn"):
             rec["amWarn"] = True
         side = {"매수": 1, "매도": -1}.get(m["signal"], 0)
@@ -1332,6 +1351,10 @@ def report(phase, day=None):
         L.append(f"오전 신호 계산 실패: {str(e)[:60]}")
     msig = m["signal"] if m else "없음"
     side = {"매수": 1, "매도": -1}.get(msig, 0)
+    weak = m.get("weak") if m and not side else None
+    if weak:                      # 보조 신호: 정식 신호와 같은 방식(09:00 진입, 10시 점검, 15:15 청산), 절반 수량
+        side = {"매수": 1, "매도": -1}[weak]
+        msig = f"보조 {weak}"
     k = intraday(KS200, day)
     if phase != "morning" and k.empty:
         return f"[{day}] KOSPI200 오늘 데이터 없음 - 휴장일이거나 데이터 지연"
@@ -1340,6 +1363,11 @@ def report(phase, day=None):
         L.insert(0, f"[{day} 08:35] 오전 신호: {msig}")
         if m:
             L.append(f"미국 {m['us_date']}: 나스닥100 {m['ndx']*100:+.2f}% · 10년물 {m['bp']:+.1f}bp")
+        if weak:
+            cut = "+0.5% 넘게 오르면" if weak == "매도" else "-0.5% 넘게 내리면"
+            L.append(f"→ 보조 신호({m['weak_why']}): 09:00 미니선물 {weak} 절반 수량, 15:15 청산. 10시에 시가 대비 {cut} 손절")
+            L.append("보조 신호 과거 성적: 정식보다 표본이 적음(연 30회 안팎) - 수량을 정식의 절반 이하로")
+        elif m:
             L.append({"매도": "→ 09:00 미니선물 매도, 15:15 청산. 10시에 시가 대비 +0.5% 넘게 오르면 손절",
                       "매수": "→ 09:00 미니선물 매수, 15:15 청산. 10시에 시가 대비 -0.5% 넘게 내리면 손절",
                       "없음": "→ 오전 거래 없음 (나스닥·금리가 같은 쪽으로 ±3bp 이상일 때만)"}[msig])
@@ -1356,7 +1384,7 @@ def report(phase, day=None):
             op, p10 = m_check_cut(day)
             mv = side*(p10/op-1)
             if mv < -MORNING_CUT:
-                rev = "매수" if msig == "매도" else "매도"
+                rev = "매도" if side > 0 else "매수"
                 L.append(f"⛔ 손절: 오전 {msig} 포지션 청산. 시가 {op:.2f} → 10시 {p10:.2f} (신호 반대로 {abs(mv)*100:.2f}%)")
                 L.append(f"참고(보류): {rev}로 재진입해 15:15까지 보유 시 과거 32일 중 62.5% 이익, 최근 1.5년 50%")
             else:

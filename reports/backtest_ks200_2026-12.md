@@ -75,5 +75,5 @@ python3 -m morning_signal.fetch_yahoo data/ks200_5m.csv --interval 5m --days 59
 ```
 
 ```bash
-python3 -m morning_signal data/ks200_5m.csv --open 09:00 --stop orb
+python3 -m morning_signal data/ks200_5m.csv --open 09:00
 ```

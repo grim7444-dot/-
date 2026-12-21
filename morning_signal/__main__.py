@@ -18,8 +18,8 @@ def main() -> None:
     p.add_argument("--ema-fast", type=int, default=9)
     p.add_argument("--ema-slow", type=int, default=21)
     p.add_argument("--ema-tf", default="5min", help="EMA 봉 주기 (예: 1min, 5min)")
-    p.add_argument("--stop", default=None,
-                   help="손절: 퍼센트(예: 1 = 1%%) 또는 orb(시초가 범위 반대편). 생략하면 손절 없음")
+    p.add_argument("--stop", default="orb",
+                   help="손절: orb(시초가 범위 반대편, 기본), 퍼센트(예: 1.5 = 1.5%%), none(손절 없음)")
     p.add_argument("--last", type=int, default=10, help="최근 며칠 신호를 출력할지")
     a = p.parse_args()
 
@@ -36,7 +36,7 @@ def main() -> None:
     for k, v in backtest(sig).items():
         print(f"{k:>15}: {v:.3f}" if isinstance(v, float) else f"{k:>15}: {v}")
 
-    stops = [None, a.stop] if a.stop else [None]
+    stops = [None] if a.stop.lower() == "none" else [None, a.stop.lower()]
     print("\n매매 시뮬레이션 (신호 시점 진입, 손절 또는 마감 청산)")
     for st in stops:
         stop = None if st is None else ("orb" if st == "orb" else float(st) / 100)

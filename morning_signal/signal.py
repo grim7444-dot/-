@@ -182,13 +182,13 @@ def backtest(signals: pd.DataFrame) -> dict:
 
 
 def simulate_trades(bars: pd.DataFrame, signals: pd.DataFrame, cfg: SignalConfig | None = None,
-                    stop: float | str | None = None) -> pd.DataFrame:
+                    stop: float | str | None = "orb") -> pd.DataFrame:
     """신호 방향으로 판단 시점 가격에 진입해 손절 또는 장 마감에 청산한다.
 
     stop
-      None      : 손절 없음(장 마감 청산)
+      "orb"     : 시초가 범위 반대편 (매수는 ORB 저가, 매도는 ORB 고가). 기본값
       float     : 진입가 대비 고정 비율 손절 (0.01 = 1%)
-      "orb"     : 시초가 범위 반대편 (매수는 ORB 저가, 매도는 ORB 고가)
+      None      : 손절 없음(장 마감 청산)
 
     봉 안에서 손절가를 건드리면 손절가에 체결된 것으로 본다. 봉 시가가 이미 손절가를
     넘어 있으면 시가에 체결(불리한 쪽). 수수료·슬리피지는 넣지 않는다.

@@ -26,7 +26,7 @@ python3 -m morning_signal data/mini_kospi_1min.csv
 python3 -m morning_signal data/mini_kospi_1min.csv --cutoff 09:30 --ema-fast 5 --ema-slow 20 --ema-tf 1min
 ```
 
-`--stop 1.5`(1.5% 손절) 또는 `--stop orb`(시초가 범위 반대편 손절)를 주면 손절 없는 경우와 함께 매매 시뮬레이션 결과도 보여줍니다.
+매매 시뮬레이션은 기본으로 **ORB 손절**(매수는 시초가 범위 저가, 매도는 고가)을 쓰고, 손절 없는 경우와 나란히 보여줍니다. `--stop 1.5`(1.5% 고정 손절)나 `--stop none`(손절 없음만)으로 바꿀 수 있습니다.
 
 최근 신호표와 함께 백테스트 결과(신호가 판단 시점 이후 종가 방향과 맞은 비율, 요소별 적중률)를 출력합니다.
 

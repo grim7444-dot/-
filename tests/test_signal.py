@@ -133,3 +133,14 @@ def test_stop_not_hit_keeps_close_exit():
     sig = compute_signals(bars, cfg)
     t = simulate_trades(bars, sig, cfg, 0.01).iloc[-1]
     assert not t["stopped"] and t["ret"] > 0
+
+
+def test_default_stop_is_orb():
+    from morning_signal import simulate_trades
+    bars = _one_trade_bars(list(np.linspace(0, -20, 345)))
+    cfg = SignalConfig(min_last_bar=time(14, 0))
+    sig = compute_signals(bars, cfg)
+    default = simulate_trades(bars, sig, cfg).iloc[-1]
+    orb = simulate_trades(bars, sig, cfg, "orb").iloc[-1]
+    assert default["stopped"] and default["stop_px"] == sig.iloc[-1]["orb_low"]
+    assert default["ret"] == orb["ret"]

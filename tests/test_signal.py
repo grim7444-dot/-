@@ -183,3 +183,28 @@ def test_short_only_skips_long_signals():
     assert sig.iloc[-1]["direction"] == "상승"
     assert len(simulate_trades(bars, sig, cfg, sides=("하락",))) == 0
     assert len(simulate_trades(bars, sig, cfg)) >= 1
+
+
+def test_today_report_shows_both_signals_separately():
+    from morning_signal.today import build_report
+    # 1분봉: 전일 + 당일(09:00 시작, 봉 종료 시각)
+    def minute_day(date, start, drift, n=360):
+        idx = pd.date_range(f"{date} 09:01", periods=n, freq="1min")
+        close = start + drift * np.arange(1, n + 1)
+        open_ = np.r_[start, close[:-1]]
+        return pd.DataFrame({"open": open_, "high": np.maximum(open_, close) + 0.05,
+                             "low": np.minimum(open_, close) - 0.05, "close": close, "volume": 1.0}, index=idx)
+    mins = pd.concat([minute_day("2026-12-14", 400, 0.01), minute_day("2026-12-15", 395, -0.02, n=90)])
+    hours = mins.resample("60min", label="right", closed="right").agg(
+        {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
+    rep = build_report(mins, hours, pd.Timestamp("2026-12-15"))
+    assert "1) 기존 신호: ▼ 하락" in rep
+    assert "2) 매도 전용 신호: ▼ 매도 발생" in rep
+    assert "직전 거래일" not in rep or "12-14" in rep
+
+
+def test_today_report_before_cutoff():
+    from morning_signal.today import build_report
+    idx = pd.date_range("2026-12-15 09:01", periods=30, freq="1min")
+    df = pd.DataFrame({"open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1.0}, index=idx)
+    assert "아직 없습니다" in build_report(df, df, pd.Timestamp("2026-12-15"))

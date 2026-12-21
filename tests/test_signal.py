@@ -70,8 +70,8 @@ def test_parse_yahoo_chart_converts_to_kst():
     payload = {"chart": {"result": [{"timestamp": [ts, ts + 300],
                "indicators": {"quote": [{"open": [1, None], "high": [2, None], "low": [0.5, None],
                                           "close": [1.5, None], "volume": [None, None]}]}}]}}
-    df = parse_chart(payload)
-    assert list(df.index) == [pd.Timestamp("2026-12-15 09:00")]
+    df = parse_chart(payload, "5m")
+    assert list(df.index) == [pd.Timestamp("2026-12-15 09:05")]  # 봉 종료 시각
     assert df["volume"].iloc[0] == 0
 
 
@@ -87,3 +87,11 @@ def test_parse_kis_rows():
     assert list(df.index) == [pd.Timestamp("2026-12-15 09:00"), pd.Timestamp("2026-12-15 09:01")]
     assert df.loc["2026-12-15 09:01", "close"] == 360.40
     assert df["volume"].sum() == 420
+
+
+def test_incomplete_day_excluded_from_backtest():
+    full = make_day("2026-12-14", 350, 0.02)
+    partial = make_day("2026-12-15", 360, 0.03, n=200)  # 12:05에 끊긴 날
+    sig = compute_signals(series([full, partial]))
+    assert np.isnan(sig.iloc[-1]["after_return"])
+    assert backtest(sig)["days"] == 1

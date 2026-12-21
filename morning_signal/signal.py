@@ -28,6 +28,7 @@ class SignalConfig:
     ema_slope_bars: int = 3             # 느린 EMA 기울기를 볼 봉 수
     weights: dict = field(default_factory=lambda: {"gap": 1.0, "orb": 1.0, "vwap": 1.0, "ema": 1.5})
     threshold: float = 2.0              # |점수| >= threshold 이면 방향 확정
+    min_last_bar: time = time(14, 30)   # 마지막 봉이 이보다 이르면 미완성 날로 보고 결과 제외
 
 
 @dataclass
@@ -120,7 +121,7 @@ def compute_day_signal(bars: pd.DataFrame, day, prev_close: float | None,
         comps["gap"] = 0
 
     # 2) 시초가 범위 돌파
-    orb = morning.loc[:start + pd.Timedelta(minutes=cfg.orb_minutes - 1)]
+    orb = morning.loc[:start + pd.Timedelta(minutes=cfg.orb_minutes)]
     orb_high, orb_low = orb["high"].max(), orb["low"].min()
     comps["orb"] = 1 if price > orb_high else (-1 if price < orb_low else 0)
 
@@ -149,7 +150,8 @@ def compute_signals(bars: pd.DataFrame, cfg: SignalConfig | None = None) -> pd.D
             row = sig.to_dict()
             day_close = float(day_bars["close"].iloc[-1])
             row["day_close"] = day_close
-            row["after_return"] = day_close / sig.price - 1
+            complete = day_bars.index[-1].time() >= cfg.min_last_bar
+            row["after_return"] = day_close / sig.price - 1 if complete else float("nan")
             rows.append(row)
         prev_close = float(day_bars["close"].iloc[-1])
     return pd.DataFrame(rows).set_index("date") if rows else pd.DataFrame()
@@ -157,6 +159,7 @@ def compute_signals(bars: pd.DataFrame, cfg: SignalConfig | None = None) -> pd.D
 
 def backtest(signals: pd.DataFrame) -> dict:
     """방향 신호가 cutoff 이후 종가 방향과 얼마나 맞았는지 집계한다."""
+    signals = signals.dropna(subset=["after_return"])
     if signals.empty:
         return {"days": 0}
     active = signals[signals["direction"] != "중립"]

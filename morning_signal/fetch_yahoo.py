@@ -3,7 +3,8 @@
 Yahoo에는 미니 코스피200 선물 분봉이 없으므로 코스피200 지수(^KS200)를 대용으로 쓴다.
   - 1m: 최근 약 30일까지(요청 1회에 최대 8일)
   - 5m: 최근 약 60일까지
-시간은 한국시간(Asia/Seoul)으로 바꿔 저장한다.
+시간은 한국시간(Asia/Seoul) **봉 종료 시각**으로 저장한다(Yahoo는 봉 시작 시각을 준다).
+진행 중인 마지막 틱(봉 경계에 맞지 않는 시각)은 버린다.
 
   python3 -m morning_signal.fetch_yahoo out.csv --symbol ^KS200 --interval 5m --days 59
 """
@@ -19,11 +20,14 @@ import pandas as pd
 URL = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}?interval={iv}&period1={p1}&period2={p2}&includePrePost=false"
 
 
-def parse_chart(payload: dict) -> pd.DataFrame:
+def parse_chart(payload: dict, interval: str = "1m") -> pd.DataFrame:
     res = payload["chart"]["result"][0]
     q = res["indicators"]["quote"][0]
+    step = pd.Timedelta(interval.replace("m", "min"))
     idx = pd.to_datetime(res["timestamp"], unit="s", utc=True).tz_convert("Asia/Seoul").tz_localize(None)
     df = pd.DataFrame({k: q[k] for k in ("open", "high", "low", "close", "volume")}, index=idx)
+    df = df[df.index == df.index.floor(step)]          # 진행 중 틱 제거
+    df.index = df.index + step                          # 봉 종료 시각
     df.index.name = "datetime"
     return df.dropna(subset=["open", "high", "low", "close"]).fillna({"volume": 0})
 
@@ -38,7 +42,7 @@ def fetch(symbol: str, interval: str, days: int) -> pd.DataFrame:
         req = urllib.request.Request(URL.format(sym=urllib.request.quote(symbol), iv=interval, p1=p1, p2=p2),
                                      headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=30) as r:
-            frames.append(parse_chart(json.load(r)))
+            frames.append(parse_chart(json.load(r), interval))
         p1 = p2
     df = pd.concat(frames)
     return df[~df.index.duplicated()].sort_index()

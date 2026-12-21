@@ -28,6 +28,19 @@ python3 -m morning_signal data/mini_kospi_1min.csv --cutoff 09:30 --ema-fast 5 -
 
 최근 신호표와 함께 백테스트 결과(신호가 판단 시점 이후 종가 방향과 맞은 비율, 요소별 적중률)를 출력합니다.
 
+## 실데이터 받기 (Yahoo Finance)
+
+Yahoo에는 미니 코스피200 선물 분봉이 없어서 코스피200 지수(`^KS200`)를 대용으로 씁니다.
+지수는 09:00에 열리므로 `--open 09:00`을 줍니다. 5분봉은 최근 약 60일, 1분봉은 약 30일까지 받을 수 있습니다.
+
+```bash
+python3 -m morning_signal.fetch_yahoo data/ks200_5m.csv --interval 5m --days 59
+```
+
+```bash
+python3 -m morning_signal data/ks200_5m.csv --open 09:00
+```
+
 ## 테스트
 
 ```bash

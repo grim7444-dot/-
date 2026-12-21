@@ -62,3 +62,14 @@ def test_backtest_counts_hits():
     assert res["days"] == 5
     assert res["signal_days"] >= 1
     assert res["hit_rate"] == 1.0
+
+
+def test_parse_yahoo_chart_converts_to_kst():
+    from morning_signal.fetch_yahoo import parse_chart
+    ts = int(pd.Timestamp("2026-12-15 00:00", tz="UTC").timestamp())  # = 09:00 KST
+    payload = {"chart": {"result": [{"timestamp": [ts, ts + 300],
+               "indicators": {"quote": [{"open": [1, None], "high": [2, None], "low": [0.5, None],
+                                          "close": [1.5, None], "volume": [None, None]}]}}]}}
+    df = parse_chart(payload)
+    assert list(df.index) == [pd.Timestamp("2026-12-15 09:00")]
+    assert df["volume"].iloc[0] == 0

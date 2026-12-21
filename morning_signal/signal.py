@@ -6,7 +6,8 @@
   gap  : 전일 종가 대비 시가 갭. cutoff까지 갭을 메우지 못했을 때만 갭 방향
   orb  : 개장 후 N분 고가·저가 범위를 cutoff 가격이 돌파한 방향
   vwap : cutoff 가격이 당일 VWAP 위/아래
-  ema  : 빠른 EMA vs 느린 EMA 정배열/역배열 + 가격 위치 + 느린 EMA 기울기
+  ema  : 빠른 EMA vs 느린 EMA 정배열/역배열 + 가격 위치 + 느린 EMA 기울기.
+         2년 검증에서 우위가 없어 기본 가중치 0(값은 계산·출력). --ema-weight로 다시 켤 수 있음
   open_dir : 판단 시점 가격이 당일 시가 위/아래 (분봉 기본 설정에서는 가중치 0)
 
 1시간봉처럼 판단 시점까지 봉이 하나뿐인 데이터는 hourly_config()를 쓴다.
@@ -29,16 +30,17 @@ class SignalConfig:
     ema_fast: int = 9
     ema_slow: int = 21
     ema_slope_bars: int = 3             # 느린 EMA 기울기를 볼 봉 수
-    weights: dict = field(default_factory=lambda: {"gap": 1.0, "orb": 1.0, "vwap": 1.0, "ema": 1.5, "open_dir": 0.0})
+    weights: dict = field(default_factory=lambda: {"gap": 1.0, "orb": 1.0, "vwap": 1.0, "ema": 0.0, "open_dir": 0.0})
     threshold: float = 2.0              # |점수| >= threshold 이면 방향 확정
     min_last_bar: time = time(14, 30)   # 마지막 봉이 이보다 이르면 미완성 날로 보고 결과 제외
 
 
 def hourly_config(**kw) -> SignalConfig:
     """1시간봉용 설정: 10:00 판단 시점에 봉이 하나(09~10시)뿐이므로 ORB·VWAP 대신
-    첫 1시간 방향(open_dir)을 쓰고, EMA도 1시간봉으로 계산한다. ORB 손절은 첫 1시간 저가/고가."""
+    첫 1시간 방향(open_dir)을 쓴다(갭과 둘 다 같은 방향일 때 신호). EMA는 1시간봉으로 계산만 한다.
+    ORB 손절은 첫 1시간 저가/고가."""
     base = dict(session_open=time(9, 0), cutoff=time(10, 0), orb_minutes=60, ema_timeframe="60min",
-                weights={"gap": 1.0, "orb": 0.0, "vwap": 0.0, "ema": 1.5, "open_dir": 1.0})
+                weights={"gap": 1.0, "orb": 0.0, "vwap": 0.0, "ema": 0.0, "open_dir": 1.0})
     base.update(kw)
     return SignalConfig(**base)
 

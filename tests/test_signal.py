@@ -164,11 +164,12 @@ def test_hourly_config_uses_first_hour_direction():
     days = []
     for i, d in enumerate(pd.bdate_range("2026-11-02", "2026-12-15")):
         idx = pd.date_range(f"{d.date()} 10:00", periods=6, freq="60min")   # 봉 종료 시각
-        close = 300 + i * 3 + np.arange(1, 7) * 0.5
+        close = 300 + i * 5 + np.arange(1, 7) * 0.5   # 매일 갭 상승(미충전)
         open_ = close - 0.5
         days.append(pd.DataFrame({"open": open_, "high": close + 0.1, "low": open_ - 0.1,
                                   "close": close, "volume": 1.0}, index=idx))
     sig = compute_signals(pd.concat(days), hourly_config())
     last = sig.iloc[-1]
-    assert last["sig_open_dir"] == 1 and last["sig_ema"] == 1 and last["sig_orb"] == 0
+    assert last["sig_open_dir"] == 1 and last["sig_gap"] == 1 and last["sig_orb"] == 0
+    assert last["sig_ema"] == 1 and last["score"] == 2.0      # EMA는 계산되지만 가중치 0
     assert last["direction"] == "상승"

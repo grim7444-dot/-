@@ -25,6 +25,7 @@ def main() -> None:
     p.add_argument("--stop-slip", type=float, default=2, help="손절 슬리피지 틱 (기본 2)")
     p.add_argument("--tick", type=float, default=0.02, help="호가 단위 포인트 (미니 코스피 0.02)")
     p.add_argument("--no-costs", action="store_true", help="수수료·슬리피지 없이 계산")
+    p.add_argument("--ema-weight", type=float, default=0.0, help="EMA 가중치 (기본 0 = 신호에 미반영)")
     p.add_argument("--hourly", action="store_true", help="1시간봉 데이터용 설정(첫 1시간 방향 + 갭 + 1시간봉 EMA)")
     p.add_argument("--last", type=int, default=10, help="최근 며칠 신호를 출력할지")
     a = p.parse_args()
@@ -34,6 +35,7 @@ def main() -> None:
     else:
         cfg = SignalConfig(session_open=_t(a.open), cutoff=_t(a.cutoff), orb_minutes=a.orb, ema_fast=a.ema_fast,
                            ema_slow=a.ema_slow, ema_timeframe=a.ema_tf)
+    cfg.weights["ema"] = a.ema_weight
     bars = load_csv(a.csv)
     sig = compute_signals(bars, cfg)
     if sig.empty:

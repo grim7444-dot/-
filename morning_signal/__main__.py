@@ -1,7 +1,7 @@
 import argparse
 from datetime import time
 
-from .signal import SignalConfig, backtest, compute_signals, load_csv
+from .signal import SignalConfig, backtest, compute_signals, load_csv, simulate_trades, summarize_trades
 
 
 def _t(s: str) -> time:
@@ -18,12 +18,15 @@ def main() -> None:
     p.add_argument("--ema-fast", type=int, default=9)
     p.add_argument("--ema-slow", type=int, default=21)
     p.add_argument("--ema-tf", default="5min", help="EMA 봉 주기 (예: 1min, 5min)")
+    p.add_argument("--stop", default=None,
+                   help="손절: 퍼센트(예: 1 = 1%%) 또는 orb(시초가 범위 반대편). 생략하면 손절 없음")
     p.add_argument("--last", type=int, default=10, help="최근 며칠 신호를 출력할지")
     a = p.parse_args()
 
     cfg = SignalConfig(session_open=_t(a.open), cutoff=_t(a.cutoff), orb_minutes=a.orb, ema_fast=a.ema_fast,
                        ema_slow=a.ema_slow, ema_timeframe=a.ema_tf)
-    sig = compute_signals(load_csv(a.csv), cfg)
+    bars = load_csv(a.csv)
+    sig = compute_signals(bars, cfg)
     if sig.empty:
         print("신호를 계산할 데이터가 없습니다.")
         return
@@ -33,6 +36,15 @@ def main() -> None:
     for k, v in backtest(sig).items():
         print(f"{k:>15}: {v:.3f}" if isinstance(v, float) else f"{k:>15}: {v}")
 
+    stops = [None, a.stop] if a.stop else [None]
+    print("\n매매 시뮬레이션 (신호 시점 진입, 손절 또는 마감 청산)")
+    for st in stops:
+        stop = None if st is None else ("orb" if st == "orb" else float(st) / 100)
+        res = summarize_trades(simulate_trades(bars, sig, cfg, stop))
+        label = "손절 없음" if st is None else ("ORB 반대편" if st == "orb" else f"손절 {st}%")
+        print(f"  [{label}] " + ", ".join(f"{k} {v:.3f}" if isinstance(v, float) else f"{k} {v}" for k, v in res.items()))
+
 
 if __name__ == "__main__":
     main()
+

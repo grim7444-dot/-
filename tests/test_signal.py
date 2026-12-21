@@ -1,3 +1,5 @@
+from datetime import time
+
 import numpy as np
 import pandas as pd
 
@@ -95,3 +97,39 @@ def test_incomplete_day_excluded_from_backtest():
     sig = compute_signals(series([full, partial]))
     assert np.isnan(sig.iloc[-1]["after_return"])
     assert backtest(sig)["days"] == 1
+
+
+def _one_trade_bars(path_after):
+    """첫날 상승 추세(워밍업) + 둘째날 오전 상승 후 path_after 로 움직이는 1분봉."""
+    warm = make_day("2026-12-14", 350, 0.02)
+    morning = make_day("2026-12-15", 360, 0.03, n=76)       # 08:45 ~ 10:00
+    last = morning["close"].iloc[-1]
+    idx = pd.date_range("2026-12-15 10:01", periods=len(path_after), freq="1min")
+    close = last + np.asarray(path_after, dtype=float)
+    open_ = np.r_[last, close[:-1]]
+    after = pd.DataFrame({"open": open_, "high": np.maximum(open_, close) + 0.05,
+                          "low": np.minimum(open_, close) - 0.05, "close": close, "volume": 100.0}, index=idx)
+    return series([warm, morning, after])
+
+
+def test_fixed_stop_caps_loss():
+    from morning_signal import simulate_trades
+    path = list(np.linspace(0, -20, 345))                    # 이후 계속 하락 (~-5.4%)
+    bars = _one_trade_bars(path)
+    cfg = SignalConfig(min_last_bar=time(14, 0))
+    sig = compute_signals(bars, cfg)
+    assert sig.iloc[-1]["direction"] == "상승"
+    no_stop = simulate_trades(bars, sig, cfg, None).iloc[-1]
+    with_stop = simulate_trades(bars, sig, cfg, 0.01).iloc[-1]
+    assert no_stop["ret"] < -0.04
+    assert with_stop["stopped"]
+    assert abs(with_stop["ret"] + 0.01) < 1e-9               # 정확히 -1%에서 청산
+
+
+def test_stop_not_hit_keeps_close_exit():
+    from morning_signal import simulate_trades
+    bars = _one_trade_bars(list(np.linspace(0, 5, 345)))
+    cfg = SignalConfig(min_last_bar=time(14, 0))
+    sig = compute_signals(bars, cfg)
+    t = simulate_trades(bars, sig, cfg, 0.01).iloc[-1]
+    assert not t["stopped"] and t["ret"] > 0

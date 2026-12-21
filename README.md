@@ -28,6 +28,23 @@ python3 -m morning_signal data/mini_kospi_1min.csv --cutoff 09:30 --ema-fast 5 -
 
 최근 신호표와 함께 백테스트 결과(신호가 판단 시점 이후 종가 방향과 맞은 비율, 요소별 적중률)를 출력합니다.
 
+## 실데이터 받기 (한국투자증권 KIS Open API, 미니 코스피 선물)
+
+PC에서 실행합니다. 앱키·시크릿은 환경변수로만 넣고 저장소에 커밋하지 마세요.
+
+```bash
+export KIS_APP_KEY=발급받은_앱키
+export KIS_APP_SECRET=발급받은_시크릿
+python3 -m morning_signal.fetch_kis data/mini_1m.csv --code 종목코드 --start 20261101 --debug
+```
+
+```bash
+python3 -m morning_signal data/mini_1m.csv
+```
+
+미니 코스피200 선물은 월물마다 종목코드가 바뀝니다. 기간이 월물을 넘으면 월물별로 받아 이어 붙여야 합니다.
+응답 필드명이 예상과 다르면 `--debug` 출력(원본 응답 일부)을 알려주세요.
+
 ## 실데이터 받기 (Yahoo Finance)
 
 Yahoo에는 미니 코스피200 선물 분봉이 없어서 코스피200 지수(`^KS200`)를 대용으로 씁니다.

@@ -73,3 +73,17 @@ def test_parse_yahoo_chart_converts_to_kst():
     df = parse_chart(payload)
     assert list(df.index) == [pd.Timestamp("2026-12-15 09:00")]
     assert df["volume"].iloc[0] == 0
+
+
+def test_parse_kis_rows():
+    from morning_signal.fetch_kis import parse_rows
+    rows = [
+        {"stck_bsop_date": "20261215", "stck_cntg_hour": "090100", "futs_oprc": "360.10",
+         "futs_hgpr": "360.50", "futs_lwpr": "360.00", "futs_prpr": "360.40", "cntg_vol": "120"},
+        {"stck_bsop_date": "20261215", "stck_cntg_hour": "090000", "futs_oprc": "360.00",
+         "futs_hgpr": "360.20", "futs_lwpr": "359.90", "futs_prpr": "360.10", "cntg_vol": "300"},
+    ]
+    df = parse_rows(rows)
+    assert list(df.index) == [pd.Timestamp("2026-12-15 09:00"), pd.Timestamp("2026-12-15 09:01")]
+    assert df.loc["2026-12-15 09:01", "close"] == 360.40
+    assert df["volume"].sum() == 420

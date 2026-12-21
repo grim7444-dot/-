@@ -144,3 +144,16 @@ def test_default_stop_is_orb():
     orb = simulate_trades(bars, sig, cfg, "orb").iloc[-1]
     assert default["stopped"] and default["stop_px"] == sig.iloc[-1]["orb_low"]
     assert default["ret"] == orb["ret"]
+
+
+def test_costs_reduce_return_exactly():
+    from morning_signal import Costs, simulate_trades
+    bars = _one_trade_bars(list(np.linspace(0, -20, 345)))
+    cfg = SignalConfig(min_last_bar=time(14, 0))
+    sig = compute_signals(bars, cfg)
+    c = Costs(fee=0.0001, tick_size=0.02, slip_ticks=1, stop_slip_ticks=2)
+    t = simulate_trades(bars, sig, cfg, 0.01, c).iloc[-1]
+    entry, stop_px = t["entry"], t["stop_px"]
+    expected = (stop_px - 0.04) / (entry + 0.02) - 1 - 0.0002   # 매수: 비싸게 사고 싸게 손절
+    assert abs(t["ret"] - expected) < 1e-12
+    assert abs(t["gross_ret"] + 0.01) < 1e-9

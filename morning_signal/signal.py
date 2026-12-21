@@ -181,8 +181,17 @@ def backtest(signals: pd.DataFrame) -> dict:
     return result
 
 
+@dataclass
+class Costs:
+    """매매 비용 가정. 기본값은 미니 코스피200 선물 온라인 매매 기준의 대략적인 추정치."""
+    fee: float = 0.00003            # 편도 수수료(거래대금 대비, 0.003%)
+    tick_size: float = 0.02         # 호가 단위(포인트)
+    slip_ticks: float = 1.0         # 진입·마감 청산 때 편도 슬리피지(틱)
+    stop_slip_ticks: float = 2.0    # 손절 체결 때 슬리피지(틱)
+
+
 def simulate_trades(bars: pd.DataFrame, signals: pd.DataFrame, cfg: SignalConfig | None = None,
-                    stop: float | str | None = "orb") -> pd.DataFrame:
+                    stop: float | str | None = "orb", costs: Costs | None = None) -> pd.DataFrame:
     """신호 방향으로 판단 시점 가격에 진입해 손절 또는 장 마감에 청산한다.
 
     stop
@@ -191,7 +200,8 @@ def simulate_trades(bars: pd.DataFrame, signals: pd.DataFrame, cfg: SignalConfig
       None      : 손절 없음(장 마감 청산)
 
     봉 안에서 손절가를 건드리면 손절가에 체결된 것으로 본다. 봉 시가가 이미 손절가를
-    넘어 있으면 시가에 체결(불리한 쪽). 수수료·슬리피지는 넣지 않는다.
+    넘어 있으면 시가에 체결(불리한 쪽). costs를 주면 슬리피지만큼 불리하게 체결하고
+    수수료를 양쪽에서 뺀다(ret). 비용 전 수익은 gross_ret에 남긴다.
     """
     cfg = cfg or SignalConfig()
     rows = []
@@ -219,9 +229,17 @@ def simulate_trades(bars: pd.DataFrame, signals: pd.DataFrame, cfg: SignalConfig
                     gapped = b["open"] < stop_px if side == 1 else b["open"] > stop_px
                     exit_px, exit_time, stopped = (b["open"] if gapped else stop_px), ts, True
                     break
+        gross = side * (exit_px / entry - 1)
+        if costs is not None:
+            t = costs.tick_size
+            entry_fill = entry + side * costs.slip_ticks * t
+            exit_fill = exit_px - side * (costs.stop_slip_ticks if stopped else costs.slip_ticks) * t
+            net = side * (exit_fill / entry_fill - 1) - 2 * costs.fee
+        else:
+            net = gross
         rows.append({"date": day, "direction": sig["direction"], "entry": entry, "stop_px": stop_px,
                      "exit": float(exit_px), "exit_time": exit_time, "stopped": stopped,
-                     "ret": side * (exit_px / entry - 1)})
+                     "gross_ret": gross, "ret": net})
     return pd.DataFrame(rows).set_index("date") if rows else pd.DataFrame(columns=["ret", "stopped"])
 
 

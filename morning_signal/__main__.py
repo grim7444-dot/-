@@ -1,7 +1,7 @@
 import argparse
 from datetime import time
 
-from .signal import SignalConfig, backtest, compute_signals, load_csv, simulate_trades, summarize_trades
+from .signal import Costs, SignalConfig, backtest, compute_signals, load_csv, simulate_trades, summarize_trades
 
 
 def _t(s: str) -> time:
@@ -20,6 +20,11 @@ def main() -> None:
     p.add_argument("--ema-tf", default="5min", help="EMA 봉 주기 (예: 1min, 5min)")
     p.add_argument("--stop", default="orb",
                    help="손절: orb(시초가 범위 반대편, 기본), 퍼센트(예: 1.5 = 1.5%%), none(손절 없음)")
+    p.add_argument("--fee", type=float, default=0.003, help="편도 수수료 %% (기본 0.003)")
+    p.add_argument("--slip", type=float, default=1, help="진입·청산 슬리피지 틱 (기본 1)")
+    p.add_argument("--stop-slip", type=float, default=2, help="손절 슬리피지 틱 (기본 2)")
+    p.add_argument("--tick", type=float, default=0.02, help="호가 단위 포인트 (미니 코스피 0.02)")
+    p.add_argument("--no-costs", action="store_true", help="수수료·슬리피지 없이 계산")
     p.add_argument("--last", type=int, default=10, help="최근 며칠 신호를 출력할지")
     a = p.parse_args()
 
@@ -37,10 +42,12 @@ def main() -> None:
         print(f"{k:>15}: {v:.3f}" if isinstance(v, float) else f"{k:>15}: {v}")
 
     stops = [None] if a.stop.lower() == "none" else [None, a.stop.lower()]
-    print("\n매매 시뮬레이션 (신호 시점 진입, 손절 또는 마감 청산)")
+    costs = None if a.no_costs else Costs(a.fee / 100, a.tick, a.slip, a.stop_slip)
+    print("\n매매 시뮬레이션 (신호 시점 진입, 손절 또는 마감 청산"
+          + (", 비용 없음)" if costs is None else f", 수수료 편도 {a.fee}%, 슬리피지 {a.slip}틱/손절 {a.stop_slip}틱)"))
     for st in stops:
         stop = None if st is None else ("orb" if st == "orb" else float(st) / 100)
-        res = summarize_trades(simulate_trades(bars, sig, cfg, stop))
+        res = summarize_trades(simulate_trades(bars, sig, cfg, stop, costs))
         label = "손절 없음" if st is None else ("ORB 반대편" if st == "orb" else f"손절 {st}%")
         print(f"  [{label}] " + ", ".join(f"{k} {v:.3f}" if isinstance(v, float) else f"{k} {v}" for k, v in res.items()))
 

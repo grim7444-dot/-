@@ -52,7 +52,9 @@ python3 -m morning_signal data/mini_1m.csv
 
 Yahoo에는 미니 코스피200 선물 분봉이 없어서 코스피200 지수(`^KS200`)를 대용으로 씁니다.
 지수는 09:00에 열리므로 `--open 09:00`을 줍니다. 시각은 봉 종료 기준으로 저장됩니다.
-백테스트 결과: [reports/backtest_ks200_2026-12.md](reports/backtest_ks200_2026-12.md) 5분봉은 최근 약 60일, 1분봉은 약 30일까지 받을 수 있습니다.
+1시간봉(약 2년)은 `--interval 60m --days 729`로 받고 `--hourly`로 돌립니다(첫 1시간 방향 + 갭 + 1시간봉 EMA).
+
+백테스트 결과: [분봉 39일](reports/backtest_ks200_2026-12.md), [1시간봉 2년](reports/backtest_ks200_2y_hourly.md) 5분봉은 최근 약 60일, 1분봉은 약 30일까지 받을 수 있습니다.
 
 ```bash
 python3 -m morning_signal.fetch_yahoo data/ks200_5m.csv --interval 5m --days 59

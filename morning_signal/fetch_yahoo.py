@@ -52,7 +52,7 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("out")
     p.add_argument("--symbol", default="^KS200")
-    p.add_argument("--interval", default="5m", choices=["1m", "2m", "5m", "15m"])
+    p.add_argument("--interval", default="5m", choices=["1m", "2m", "5m", "15m", "30m", "60m"])
     p.add_argument("--days", type=int, default=59)
     a = p.parse_args()
     df = fetch(a.symbol, a.interval, a.days)

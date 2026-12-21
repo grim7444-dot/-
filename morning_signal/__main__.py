@@ -1,7 +1,7 @@
 import argparse
 from datetime import time
 
-from .signal import Costs, SignalConfig, backtest, compute_signals, load_csv, simulate_trades, summarize_trades
+from .signal import Costs, SignalConfig, hourly_config, backtest, compute_signals, load_csv, simulate_trades, summarize_trades
 
 
 def _t(s: str) -> time:
@@ -25,17 +25,21 @@ def main() -> None:
     p.add_argument("--stop-slip", type=float, default=2, help="손절 슬리피지 틱 (기본 2)")
     p.add_argument("--tick", type=float, default=0.02, help="호가 단위 포인트 (미니 코스피 0.02)")
     p.add_argument("--no-costs", action="store_true", help="수수료·슬리피지 없이 계산")
+    p.add_argument("--hourly", action="store_true", help="1시간봉 데이터용 설정(첫 1시간 방향 + 갭 + 1시간봉 EMA)")
     p.add_argument("--last", type=int, default=10, help="최근 며칠 신호를 출력할지")
     a = p.parse_args()
 
-    cfg = SignalConfig(session_open=_t(a.open), cutoff=_t(a.cutoff), orb_minutes=a.orb, ema_fast=a.ema_fast,
-                       ema_slow=a.ema_slow, ema_timeframe=a.ema_tf)
+    if a.hourly:
+        cfg = hourly_config(ema_fast=a.ema_fast, ema_slow=a.ema_slow)
+    else:
+        cfg = SignalConfig(session_open=_t(a.open), cutoff=_t(a.cutoff), orb_minutes=a.orb, ema_fast=a.ema_fast,
+                           ema_slow=a.ema_slow, ema_timeframe=a.ema_tf)
     bars = load_csv(a.csv)
     sig = compute_signals(bars, cfg)
     if sig.empty:
         print("신호를 계산할 데이터가 없습니다.")
         return
-    cols = ["price", "sig_gap", "sig_orb", "sig_vwap", "sig_ema", "ema_fast", "ema_slow", "score", "direction"]
+    cols = ["price", "sig_gap", "sig_orb", "sig_vwap", "sig_open_dir", "sig_ema", "ema_fast", "ema_slow", "score", "direction"]
     print(sig[cols].tail(a.last).round(2).to_string())
     print()
     for k, v in backtest(sig).items():

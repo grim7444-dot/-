@@ -23,7 +23,7 @@ python3 -m morning_signal data/mini_kospi_1min.csv
 ```
 
 ```bash
-python3 -m morning_signal data/mini_kospi_1min.csv --cutoff 09:30 --ema-fast 5 --ema-slow 20 --ema-tf 1min
+python3 -m morning_signal data/mini_kospi_1min.csv --cutoff 09:30 --ema-weight 1.5 --ema-fast 5 --ema-slow 20 --ema-tf 1min
 ```
 
 매매 시뮬레이션은 기본으로 **ORB 손절**(매수는 시초가 범위 저가, 매도는 고가)을 쓰고, 손절 없는 경우와 나란히 보여줍니다. `--stop 1.5`(1.5% 고정 손절)나 `--stop none`(손절 없음만)으로 바꿀 수 있습니다.

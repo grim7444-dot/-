@@ -208,7 +208,8 @@ class Costs:
 
 
 def simulate_trades(bars: pd.DataFrame, signals: pd.DataFrame, cfg: SignalConfig | None = None,
-                    stop: float | str | None = "orb", costs: Costs | None = None) -> pd.DataFrame:
+                    stop: float | str | None = "orb", costs: Costs | None = None,
+                    sides: tuple = ("상승", "하락")) -> pd.DataFrame:
     """신호 방향으로 판단 시점 가격에 진입해 손절 또는 장 마감에 청산한다.
 
     stop
@@ -219,11 +220,12 @@ def simulate_trades(bars: pd.DataFrame, signals: pd.DataFrame, cfg: SignalConfig
     봉 안에서 손절가를 건드리면 손절가에 체결된 것으로 본다. 봉 시가가 이미 손절가를
     넘어 있으면 시가에 체결(불리한 쪽). costs를 주면 슬리피지만큼 불리하게 체결하고
     수수료를 양쪽에서 뺀다(ret). 비용 전 수익은 gross_ret에 남긴다.
+    sides로 매매할 방향을 고른다. ("하락",)이면 매도 신호만 매매.
     """
     cfg = cfg or SignalConfig()
     rows = []
     for day, sig in signals.dropna(subset=["after_return"]).iterrows():
-        if sig["direction"] == "중립":
+        if sig["direction"] == "중립" or sig["direction"] not in sides:
             continue
         side = 1 if sig["direction"] == "상승" else -1
         entry = sig["price"]

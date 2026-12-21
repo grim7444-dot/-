@@ -23,11 +23,14 @@ URL = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}?interval={iv}&per
 def parse_chart(payload: dict, interval: str = "1m") -> pd.DataFrame:
     res = payload["chart"]["result"][0]
     q = res["indicators"]["quote"][0]
-    step = pd.Timedelta(interval.replace("m", "min"))
     idx = pd.to_datetime(res["timestamp"], unit="s", utc=True).tz_convert("Asia/Seoul").tz_localize(None)
     df = pd.DataFrame({k: q[k] for k in ("open", "high", "low", "close", "volume")}, index=idx)
-    df = df[df.index == df.index.floor(step)]          # 진행 중 틱 제거
-    df.index = df.index + step                          # 봉 종료 시각
+    if interval == "1d":
+        df.index = df.index.normalize()                 # 일봉은 날짜만
+    else:
+        step = pd.Timedelta(interval.replace("m", "min"))
+        df = df[df.index == df.index.floor(step)]      # 진행 중 틱 제거
+        df.index = df.index + step                      # 봉 종료 시각
     df.index.name = "datetime"
     return df.dropna(subset=["open", "high", "low", "close"]).fillna({"volume": 0})
 
@@ -52,7 +55,7 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("out")
     p.add_argument("--symbol", default="^KS200")
-    p.add_argument("--interval", default="5m", choices=["1m", "2m", "5m", "15m", "30m", "60m"])
+    p.add_argument("--interval", default="5m", choices=["1m", "2m", "5m", "15m", "30m", "60m", "1d"])
     p.add_argument("--days", type=int, default=59)
     a = p.parse_args()
     df = fetch(a.symbol, a.interval, a.days)

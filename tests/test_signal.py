@@ -173,3 +173,13 @@ def test_hourly_config_uses_first_hour_direction():
     assert last["sig_open_dir"] == 1 and last["sig_gap"] == 1 and last["sig_orb"] == 0
     assert last["sig_ema"] == 1 and last["score"] == 2.0      # EMA는 계산되지만 가중치 0
     assert last["direction"] == "상승"
+
+
+def test_short_only_skips_long_signals():
+    from morning_signal import simulate_trades
+    bars = _one_trade_bars(list(np.linspace(0, 5, 345)))
+    cfg = SignalConfig(min_last_bar=time(14, 0))
+    sig = compute_signals(bars, cfg)
+    assert sig.iloc[-1]["direction"] == "상승"
+    assert len(simulate_trades(bars, sig, cfg, sides=("하락",))) == 0
+    assert len(simulate_trades(bars, sig, cfg)) >= 1

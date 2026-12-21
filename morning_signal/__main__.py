@@ -26,6 +26,7 @@ def main() -> None:
     p.add_argument("--tick", type=float, default=0.02, help="호가 단위 포인트 (미니 코스피 0.02)")
     p.add_argument("--no-costs", action="store_true", help="수수료·슬리피지 없이 계산")
     p.add_argument("--ema-weight", type=float, default=0.0, help="EMA 가중치 (기본 0 = 신호에 미반영)")
+    p.add_argument("--short-only", action="store_true", help="매도 신호만 매매(검증 중인 가설)")
     p.add_argument("--hourly", action="store_true", help="1시간봉 데이터용 설정(첫 1시간 방향 + 갭 + 1시간봉 EMA)")
     p.add_argument("--last", type=int, default=10, help="최근 며칠 신호를 출력할지")
     a = p.parse_args()
@@ -50,10 +51,12 @@ def main() -> None:
     stops = [None] if a.stop.lower() == "none" else [None, a.stop.lower()]
     costs = None if a.no_costs else Costs(a.fee / 100, a.tick, a.slip, a.stop_slip)
     print("\n매매 시뮬레이션 (신호 시점 진입, 손절 또는 마감 청산"
+          + (", 매도 신호만" if a.short_only else "")
           + (", 비용 없음)" if costs is None else f", 수수료 편도 {a.fee}%, 슬리피지 {a.slip}틱/손절 {a.stop_slip}틱)"))
     for st in stops:
         stop = None if st is None else ("orb" if st == "orb" else float(st) / 100)
-        res = summarize_trades(simulate_trades(bars, sig, cfg, stop, costs))
+        sides = ("하락",) if a.short_only else ("상승", "하락")
+        res = summarize_trades(simulate_trades(bars, sig, cfg, stop, costs, sides))
         label = "손절 없음" if st is None else ("ORB 반대편" if st == "orb" else f"손절 {st}%")
         print(f"  [{label}] " + ", ".join(f"{k} {v:.3f}" if isinstance(v, float) else f"{k} {v}" for k, v in res.items()))
 

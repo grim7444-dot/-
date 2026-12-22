@@ -133,6 +133,15 @@ def compute(day, at=dtime(13, 0)):
     return sig, rows, ready, ks
 
 
+def candidate_signal(rows):
+    """검증 중인 후보: 엔/달러와 S&P500 선물만 같은 방향이면 신호(닛케이 제외). 매매 규칙이 아니라 참고 기록용.
+    백테스트(2024-08~2026-12, 13:00→15:00, 비용 0.03% 차감): 278회 60.4%, 평균 +0.18% (3개 일치 215회 59.5%, +0.13%)."""
+    dirs = [r.get("dir") for r in rows[:2]]   # ASSETS 순서: 엔/달러, S&P500 선물, 닛케이
+    if None in dirs:
+        return None
+    return "매수" if dirs == [1, 1] else "매도" if dirs == [-1, -1] else "관망"
+
+
 # ------------------------------------------------------------------ 기록
 def log_signal(day, sig, rows, ks):
     new = not os.path.exists(LOG_FILE)
@@ -1332,6 +1341,11 @@ def day_record(day):
     if sig in ("매수", "매도") and ks.get("now"):
         rec["pmPt"] = round((1 if sig == "매수" else -1) * (cl - ks["now"]), 2)
         rec["pmEntry"] = round(ks["now"], 2)
+    cand = candidate_signal(rows)
+    if cand:                      # 후보 신호 성적 누적용 (pm/pmPt와 합산하지 않음)
+        rec["pmCand"] = cand
+        if cand != "관망" and ks.get("now"):
+            rec["pmCandPt"] = round((1 if cand == "매수" else -1) * (cl - ks["now"]), 2)
     return rec
 
 
@@ -1399,6 +1413,7 @@ def report(phase, day=None):
                 arrow = "▲" if r["dir"] > 0 else "▼" if r["dir"] < 0 else "－"
                 L.append(f"{r['name']}: {arrow} {r['chg']*100:+.3f}%")
         L.append({"매수": "→ 미니선물 매수, 15:15 청산", "매도": "→ 미니선물 매도, 15:15 청산", "관망": "→ 거래 없음"}[sig])
+        L.append(f"참고(검증 중, 매매 규칙 아님) 엔/달러+S&P500 2개 일치: {candidate_signal(rows) or '확인불가'}")
     elif phase == "preview":
         nowt = datetime.now(KST)
         at = min(dtime(13, 0), nowt.time().replace(second=0, microsecond=0)) if nowt.date() == day else dtime(13, 0)

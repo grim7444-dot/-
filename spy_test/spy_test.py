@@ -16,6 +16,7 @@ import base64
 import csv
 import json
 import os
+import secrets
 import statistics
 import sys
 import threading
@@ -49,6 +50,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 RESULT_DIR = os.path.join(HERE, "results")
 KEY_DIR = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "spy_test")
 KEY_FILE = os.path.join(KEY_DIR, "keys.dat")
+PHONE_FILE = os.path.join(KEY_DIR, "phone_topic.txt")   # 이 파일이 있을 때만 휴대폰으로 보낸다
+PHONE_URL = "https://ntfy.sh/"
 
 _clock_fix = timedelta(0)   # PC 시계가 틀렸을 때의 보정값
 
@@ -418,6 +421,42 @@ def log(text):
         print(line, flush=True)
 
 
+# ------------------------------------------------------------------ 휴대폰 알림(선택)
+def phone_topic():
+    try:
+        with open(PHONE_FILE, encoding="ascii") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def phone_on():
+    """받는 주소를 만든다. 주소를 아는 사람은 알림을 볼 수 있으므로 추측할 수 없게 짓는다."""
+    if not phone_topic():
+        os.makedirs(KEY_DIR, exist_ok=True)
+        with open(PHONE_FILE, "w", encoding="ascii") as f:
+            f.write("spy-" + secrets.token_hex(10))
+    return phone_topic()
+
+
+def phone_send(title, lines):
+    """신호 문구만 보낸다. 실패해도 예외를 내지 않는다."""
+    topic = phone_topic()
+    if not topic:
+        return False
+    text = "\n".join(["[시험용] 매매 기준이 아닙니다. 영웅문에서 확인하세요."] + lines)
+    body = json.dumps({"topic": topic, "title": title, "message": text, "priority": 4}).encode()
+    for wait in (0, 3, 10):
+        time.sleep(wait)
+        try:
+            with urllib.request.urlopen(urllib.request.Request(PHONE_URL, body), timeout=10):
+                log("휴대폰 전송 완료")
+                return True
+        except Exception as e:
+            log(f"휴대폰 전송 실패: {e}")
+    return False
+
+
 # ------------------------------------------------------------------ 하루 작업
 class Day(threading.Thread):
     """화면과 분리된 하루 작업. 화면은 title, lines만 읽는다."""
@@ -472,6 +511,8 @@ class Day(threading.Thread):
         nk, nk_end, nk_ok = yahoo_change("^N225", day, log)
         head, lines = result_text(spy, jpy, nk, nk_ok)
         self.title, self.lines, self.popup = f"13시 시험 결과: {head}", lines, True
+        # 따로 돌려서 전송이 늦거나 실패해도 아래 기록에 영향이 없게 한다
+        threading.Thread(target=phone_send, args=(f"{day:%m/%d} {self.title}", list(lines)), daemon=True).start()
         log(f"{self.title} | " + " | ".join(lines))
         drops = self.feed.drops
         write_ticks(ticks, day)
@@ -642,7 +683,11 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--keys", action="store_true")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--phone", action="store_true", help="휴대폰 알림을 켜고 시험 알림을 보낸다")
     a = ap.parse_args()
+    if a.phone:
+        print(f"알림 주소: {phone_on()}")
+        return 0 if phone_send("13시 SPY 시험 알림 연결됨", ["평일 13시에 결과를 여기로 보냅니다."]) else 1
     if a.keys:
         return 0 if keys_window() else 1
     if a.check:

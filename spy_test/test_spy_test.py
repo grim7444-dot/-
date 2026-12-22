@@ -24,7 +24,7 @@ class FakeRest(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        FakeRest.calls.append((self.path, self.headers.get("api-id")))
+        FakeRest.calls.append((self.path, body))
         if self.path == "/oauth2/token":
             ok = body["appkey"] == self.server.good_key
             out = {"token": "T", "return_code": 0} if ok else {"return_code": 3, "return_msg": self.server.refusal}
@@ -73,7 +73,7 @@ class FakeKiwoom:
 class DayFlow(unittest.TestCase):
     def setUp(self):
         self.saved = {k: getattr(s, k) for k in (
-            "now", "SERVERS", "RESULT_DIR", "yahoo_bars", "sync_clock", "SLEEP_COMPARE")}
+            "now", "SERVERS", "PHONE_FILE", "PHONE_URL", "RESULT_DIR", "yahoo_bars", "sync_clock", "SLEEP_COMPARE")}
         self.rest, self.mock = self.rest_server("real"), self.rest_server("mock")
         self.kiwoom = FakeKiwoom()
         self.ws = serve(self.kiwoom.handle, "127.0.0.1", 0)
@@ -82,6 +82,8 @@ class DayFlow(unittest.TestCase):
         s.SERVERS = {"실전투자": (f"http://127.0.0.1:{self.rest.server_port}", ws_url),
                      "모의투자": (f"http://127.0.0.1:{self.mock.server_port}", ws_url)}
         s.RESULT_DIR = tempfile.mkdtemp()
+        s.PHONE_FILE = os.path.join(s.RESULT_DIR, "topic.txt")
+        s.PHONE_URL = f"http://127.0.0.1:{self.rest.server_port}/phone"
         s.sync_clock = lambda: 0.4
         s.SLEEP_COMPARE = 0.05
         start, real = datetime.combine(DAY, s.dtime(11, 50), s.KST), time.monotonic()
@@ -131,7 +133,20 @@ class DayFlow(unittest.TestCase):
         self.assertEqual(reg["data"], [{"item": [{"jmcode": "SPY", "stex_tp": "NA"}], "type": ["FE"]}])
         self.assertEqual(ping, {"trnm": "PING"})
 
+    def test_phone_message_holds_only_the_result(self):
+        FakeRest.calls.clear()
+        self.assertFalse(s.phone_send("t", ["x"]))           # 켜지 않으면 아무것도 보내지 않는다
+        self.assertEqual(FakeRest.calls, [])
+        topic = s.phone_on()
+        self.assertEqual(topic, s.phone_on())
+        self.assertTrue(s.phone_send("t", ["x"]))
+        path, body = FakeRest.calls[-1]
+        self.assertEqual((path, set(body), body["topic"]), ("/phone", {"topic", "title", "message", "priority"}, topic))
+        self.assertIn("매매 기준이 아닙니다", body["message"])
+
     def test_opposite_futures(self):
+        s.phone_on()
+        s.PHONE_URL = "http://127.0.0.1:1/"                  # 휴대폰 전송이 안 돼도 기록은 남아야 한다
         _, row = self.run_day(es=-1)
         self.assertEqual(row["SPY와선물_방향같음"], "다름")
         self.assertEqual((row["신호_SPY"], row["신호_선물"]), ("매수", "관망"))

@@ -1425,8 +1425,11 @@ def report(phase, day=None):
                 L.append(f"{r['name']}: 확인불가")
             else:
                 arrow = "▲" if r["dir"] > 0 else "▼" if r["dir"] < 0 else "－"
-                L.append(f"{r['name']}: {arrow} {r['chg']*100:+.3f}% ({r['t1']:%H:%M} 시세)")
-        L.append("→ HTS에서 세 지표의 지금 방향이 모두 같은지 확인한 뒤 판단. 확정 신호는 13:20 알림")
+                base = "11:30" if r["name"].startswith("닛케이") else "12:00"
+                nd = 3 if "JPY" in r["name"] else 2
+                L.append(f"{r['name']}: {arrow} {base} 기준 {r['p0']:,.{nd}f} → {r['p1']:,.{nd}f} ({r['t1']:%H:%M} 시세)")
+        L.append("→ HTS·영웅문 현재가가 기준값보다 위면 상승, 아래면 하락. 셋이 모두 같은지 확인. 확정은 13:20 알림")
+        L.append("엔화 선물은 달러/엔과 방향이 반대. S&P500 선물은 월물이 다르면 가격도 다름")
     elif phase == "preview":
         nowt = datetime.now(KST)
         at = min(dtime(13, 0), nowt.time().replace(second=0, microsecond=0)) if nowt.date() == day else dtime(13, 0)

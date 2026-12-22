@@ -26,8 +26,8 @@ class FakeRest(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeRest.calls.append((self.path, self.headers.get("api-id")))
         if self.path == "/oauth2/token":
-            ok = body["appkey"] == "good"
-            out = {"token": "T", "return_code": 0} if ok else {"return_code": 3, "return_msg": "[8050:지정단말기 인증에 실패했습니다]"}
+            ok = body["appkey"] == self.server.good_key
+            out = {"token": "T", "return_code": 0} if ok else {"return_code": 3, "return_msg": self.server.refusal}
         elif self.path == "/api/us/stkinfo":
             out = {"list": [{"stex_tp": "NA", "stk_cd": "SPY"}], "return_code": 0}
         else:
@@ -73,24 +73,31 @@ class FakeKiwoom:
 class DayFlow(unittest.TestCase):
     def setUp(self):
         self.saved = {k: getattr(s, k) for k in (
-            "now", "REST_URL", "WS_URL", "RESULT_DIR", "yahoo_bars", "sync_clock", "SLEEP_COMPARE")}
-        self.rest = HTTPServer(("127.0.0.1", 0), FakeRest)
-        threading.Thread(target=self.rest.serve_forever, daemon=True).start()
+            "now", "SERVERS", "RESULT_DIR", "yahoo_bars", "sync_clock", "SLEEP_COMPARE")}
+        self.rest, self.mock = self.rest_server("real"), self.rest_server("mock")
         self.kiwoom = FakeKiwoom()
         self.ws = serve(self.kiwoom.handle, "127.0.0.1", 0)
         threading.Thread(target=self.ws.serve_forever, daemon=True).start()
-        s.REST_URL = f"http://127.0.0.1:{self.rest.server_port}"
-        s.WS_URL = f"ws://127.0.0.1:{self.ws.socket.getsockname()[1]}"
+        ws_url = f"ws://127.0.0.1:{self.ws.socket.getsockname()[1]}"
+        s.SERVERS = {"실전투자": (f"http://127.0.0.1:{self.rest.server_port}", ws_url),
+                     "모의투자": (f"http://127.0.0.1:{self.mock.server_port}", ws_url)}
         s.RESULT_DIR = tempfile.mkdtemp()
         s.sync_clock = lambda: 0.4
         s.SLEEP_COMPARE = 0.05
         start, real = datetime.combine(DAY, s.dtime(11, 50), s.KST), time.monotonic()
         s.now = lambda: start + timedelta(seconds=(time.monotonic() - real) * 600)   # 600배속
 
+    def rest_server(self, good_key):
+        server = HTTPServer(("127.0.0.1", 0), FakeRest)
+        server.good_key, server.refusal = good_key, "[8030:투자구분(실전/모의)이 달라서 Appkey를 사용할수가 없습니다]"
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
     def tearDown(self):
         for k, v in self.saved.items():
             setattr(s, k, v)
-        self.rest.shutdown()
         self.ws.shutdown()
 
     def fake_yahoo(self, es):
@@ -105,7 +112,7 @@ class DayFlow(unittest.TestCase):
 
     def run_day(self, es):
         self.fake_yahoo(es)
-        job = s.Day(("good", "x"))
+        job = s.Day(("mock", "x", "모의투자"))
         job.start()
         job.join(40)
         self.assertTrue(job.done)
@@ -130,8 +137,12 @@ class DayFlow(unittest.TestCase):
         self.assertEqual((row["신호_SPY"], row["신호_선물"]), ("매수", "관망"))
 
     def test_ip_error_has_hint(self):
+        self.mock.refusal = "[8050:지정단말기 인증에 실패했습니다]"
         with self.assertRaisesRegex(s.KiwoomError, "IP 주소"):
-            s.get_token("bad", "x")
+            s.find_server("other", "x")
+
+    def test_key_type_is_detected(self):
+        self.assertEqual([s.find_server("real", "x"), s.find_server("mock", "x")], ["실전투자", "모의투자"])
 
 
 class Rules(unittest.TestCase):
@@ -167,10 +178,10 @@ class Keys(unittest.TestCase):
     def test_round_trip(self):
         s.KEY_DIR = tempfile.mkdtemp()
         s.KEY_FILE = os.path.join(s.KEY_DIR, "keys.dat")
-        s.save_keys("app-key-1", "secret-2")
+        s.save_keys("app-key-1", "secret-2", "모의투자")
         with open(s.KEY_FILE, "rb") as f:
             self.assertNotIn(b"secret-2", s.base64.b64decode(f.read()))
-        self.assertEqual(s.load_keys(), ["app-key-1", "secret-2"])
+        self.assertEqual(s.load_keys(), ["app-key-1", "secret-2", "모의투자"])
 
 
 if __name__ == "__main__":

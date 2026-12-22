@@ -29,8 +29,11 @@ from email.utils import parsedate_to_datetime
 import websocket  # websocket-client
 
 KST = timezone(timedelta(hours=9))   # 한국은 서머타임이 없어 고정값으로 충분
-REST_URL = "https://api.kiwoom.com"
-WS_URL = "wss://api.kiwoom.com:10000/api/us/websocket"
+WS_PATH = "/api/us/websocket"
+SERVERS = {   # 키마다 쓸 수 있는 서버가 다르다
+    "실전투자": ("https://api.kiwoom.com", "wss://api.kiwoom.com:10000"),
+    "모의투자": ("https://mockapi.kiwoom.com", "wss://mockapi.kiwoom.com:10000"),
+}
 YAHOO_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{}?interval=1m&range=1d&includePrePost=true"
 
 # 이 프로그램이 부르는 키움 기능은 아래 두 개뿐이다. 주문 기능은 넣지 않는다.
@@ -81,9 +84,9 @@ def _dpapi(data, protect):
         free(ctypes.cast(out.ptr, ctypes.c_void_p))
 
 
-def save_keys(app_key, secret):
+def save_keys(app_key, secret, server):
     os.makedirs(KEY_DIR, exist_ok=True)
-    data = _dpapi(json.dumps([app_key, secret]).encode(), True)
+    data = _dpapi(json.dumps([app_key, secret, server]).encode(), True)
     with open(KEY_FILE, "wb") as f:
         f.write(base64.b64encode(data))
 
@@ -106,7 +109,7 @@ def explain(msg):
     for code, hint in (
         ("8050", "키움 REST API 사이트에 이 PC의 IP 주소가 등록되어 있는지 확인하세요."),
         ("8040", "키움 REST API 사이트에 이 PC의 IP 주소가 등록되어 있는지 확인하세요."),
-        ("8030", "모의투자용 키입니다. 실전투자용 키를 넣으세요."),
+        ("8104", "모의투자에서는 이 시세를 주지 않습니다. 실전투자 키가 필요합니다."),
         ("8001", "앱 키와 시크릿 키를 다시 복사해 넣으세요."),
         ("8002", "앱 키와 시크릿 키를 다시 복사해 넣으세요."),
     ):
@@ -115,9 +118,9 @@ def explain(msg):
     return msg
 
 
-def _post(path, body, headers=None):
+def _post(server, path, body, headers=None):
     req = urllib.request.Request(
-        REST_URL + path, json.dumps(body).encode(),
+        SERVERS[server][0] + path, json.dumps(body).encode(),
         {"Content-Type": "application/json;charset=UTF-8", **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
@@ -133,17 +136,31 @@ def _post(path, body, headers=None):
     return data
 
 
-def get_token(app_key, secret):
-    return _post("/oauth2/token", {"grant_type": "client_credentials",
-                                   "appkey": app_key, "secretkey": secret})["token"]
+def get_token(app_key, secret, server):
+    return _post(server, "/oauth2/token", {"grant_type": "client_credentials",
+                                           "appkey": app_key, "secretkey": secret})["token"]
 
 
-def call(token, api_id, body):
-    return _post(ALLOWED_API[api_id], body, {"api-id": api_id, "authorization": f"Bearer {token}"})
+def find_server(app_key, secret):
+    """이 키가 실전투자용인지 모의투자용인지 토큰을 발급해 보고 정한다."""
+    errors = []
+    for server in SERVERS:
+        try:
+            get_token(app_key, secret, server)
+            return server
+        except KiwoomError as e:
+            errors.append(str(e))
+    # 키 종류가 달라서 난 오류보다 IP 미등록 같은 진짜 원인을 보여 준다
+    errors.sort(key=lambda m: any(code in m for code in ("8030", "8001", "8002")))
+    raise KiwoomError(errors[0])
 
 
-def find_exchange(token):
-    for row in call(token, "usa10098", {"stk_cd": SYMBOL}).get("list") or []:
+def call(token, server, api_id, body):
+    return _post(server, ALLOWED_API[api_id], body, {"api-id": api_id, "authorization": f"Bearer {token}"})
+
+
+def find_exchange(token, server):
+    for row in call(token, server, "usa10098", {"stk_cd": SYMBOL}).get("list") or []:
         if row.get("stk_cd") == SYMBOL:
             return row["stex_tp"]
     raise KiwoomError("키움에서 SPY 종목을 찾지 못했습니다.")
@@ -173,7 +190,7 @@ class Feed(threading.Thread):
 
     def __init__(self, keys, log):
         super().__init__(daemon=True)
-        self.keys, self.log = keys, log
+        self.keys, self.server, self.log = keys, keys[2], log
         self.ticks = []          # (받은 시각, 가격, 매수호가, 매도호가, 지연 초, 장구분)
         self.status = "연결 준비 중"
         self.drops = 0
@@ -186,7 +203,7 @@ class Feed(threading.Thread):
             count = len(self.ticks)
             try:
                 self.token = get_token(*self.keys)
-                self.exchange = self.exchange or find_exchange(self.token)
+                self.exchange = self.exchange or find_exchange(self.token, self.server)
                 self._listen()
             except Exception as e:
                 if self.stop.is_set():
@@ -198,7 +215,7 @@ class Feed(threading.Thread):
             self.stop.wait(wait)
 
     def _listen(self):
-        ws = websocket.create_connection(WS_URL, timeout=15)
+        ws = websocket.create_connection(SERVERS[self.server][1] + WS_PATH, timeout=15)
         try:
             ws.send(json.dumps({"trnm": "LOGIN", "token": self.token}))
             ws.settimeout(1)
@@ -363,7 +380,7 @@ def pct(x):
 FIELDS = ["날짜", "SPY_12시", "SPY_13시", "SPY_변화%", "SPY_체결수", "SPY_지연초", "SPY_최대공백초",
           "SPY_호가차이", "12시전_마지막체결_초", "13시전_마지막체결_초", "연결끊김", "PC시계보정초",
           "엔달러_변화%", "닛케이_13시조회_변화%", "닛케이_13시조회_마지막시각", "선물_변화%", "닛케이_나중조회_변화%",
-          "SPY와선물_방향같음", "신호_SPY", "신호_선물", "메모"]
+          "SPY와선물_방향같음", "신호_SPY", "신호_선물", "서버", "메모"]
 
 
 def write_row(row):
@@ -484,7 +501,7 @@ class Day(threading.Thread):
             n(spy["max_gap"]), n(spy["spread"], 4), n(spy["age0"]), n(spy["age1"]), drops, n(fix, 1),
             p(jpy), p(nk), f"{nk_end:%H:%M}" if nk_end else "", p(es), p(nk2),
             "" if same is None else ("같음" if same else "다름"),
-            agree(spy["chg"], jpy, nk2) or "", agree(es, jpy, nk2) or "",
+            agree(spy["chg"], jpy, nk2) or "", agree(es, jpy, nk2) or "", self.feed.server,
             "" if spy["ticks"] else f"SPY 체결 없음: {self.feed.status}"])))
         self.lines = lines + ["", f"S&P500 선물(10분 늦은 시세)  {word(es)}  {pct(es)}",
                               "비교 못함" if same is None else "SPY와 선물의 방향이 " + ("같습니다." if same else "다릅니다.")]
@@ -492,7 +509,7 @@ class Day(threading.Thread):
 
     def _save_chart(self, day):
         try:
-            data = call(self.feed.token, "usa06011", {
+            data = call(self.feed.token, self.feed.server, "usa06011", {
                 "stex_tp": self.feed.exchange, "stk_cd": SYMBOL, "tic_scope": "1",
                 "upd_stkpc_tp": "0", "exrt_appl_tp": "0"})
             with open(os.path.join(RESULT_DIR, f"chart_{day}.json"), "w", encoding="utf-8") as f:
@@ -569,8 +586,7 @@ def keys_window():
         msg.config(text="키움에 확인하는 중...")
         root.update()
         try:
-            get_token(a, s)
-            save_keys(a, s)
+            save_keys(a, s, find_server(a, s))
         except Exception as e:
             msg.config(text=str(e))
             return
@@ -591,16 +607,18 @@ def check(seconds=60):
         print(f"시계 확인 실패: {e}")
     feed = Feed(load_keys(), lambda s: print("  " + s))
     feed.start()
-    print(f"{seconds}초 동안 SPY 시세를 받아 봅니다...")
+    print(f"{feed.server} 키로 {seconds}초 동안 SPY 시세를 받아 봅니다...")
     time.sleep(seconds)
     feed.stop.set()
     ticks = list(feed.ticks)
     if not ticks:
         print(f"\n결과: SPY 체결이 들어오지 않았습니다. (상태: {feed.status})")
-        print("미국주식 주간거래 시간인지 확인하고 다시 해 보세요.")
+        print("미국주식 주간거래 시간(평일 10:00~17:45쯤)인지 확인하고 다시 해 보세요.")
+        if feed.server == "모의투자":
+            print("그 시간에도 안 되면 모의투자에서는 SPY 시세를 주지 않는 것이라 실전투자 키가 필요합니다.")
         return False
     d = [x[4] for x in ticks if x[4] is not None]
-    print(f"\n결과: 정상. 체결 {len(ticks)}건, 마지막 가격 {ticks[-1][1]:.2f}달러"
+    print(f"\n결과: 정상 ({feed.server}). 체결 {len(ticks)}건, 마지막 가격 {ticks[-1][1]:.2f}달러"
           + (f", 지연 약 {max(0, statistics.median(d)):.0f}초" if d else ""))
     return True
 

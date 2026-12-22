@@ -1350,7 +1350,7 @@ def day_record(day):
 
 
 def report(phase, day=None):
-    """phase: morning | check10 | preview | pm | exit. 저장 기록 없이 매번 다시 계산해 짧은 한국어 알림 문장을 돌려준다."""
+    """phase: morning | check10 | preview | pm0(13시 잠정) | pm(13:20 확정) | exit. 저장 기록 없이 매번 다시 계산해 짧은 한국어 알림 문장을 돌려준다."""
     day = day or datetime.now(KST).date()
     if day.weekday() >= 5:
         return "주말 - 신호 없음"
@@ -1414,6 +1414,22 @@ def report(phase, day=None):
                 L.append(f"{r['name']}: {arrow} {r['chg']*100:+.3f}%")
         L.append({"매수": "→ 미니선물 매수, 15:15 청산", "매도": "→ 미니선물 매도, 15:15 청산", "관망": "→ 거래 없음"}[sig])
         L.append(f"참고(검증 중, 매매 규칙 아님) 엔/달러+S&P500 2개 일치: {candidate_signal(rows) or '확인불가'}")
+    elif phase == "pm0":          # 13시 정각 알림: 무료 시세 지연 때문에 잠정, 확정은 13:20 알림(pm)
+        nowt = datetime.now(KST)
+        at = min(dtime(13, 0), nowt.time().replace(second=0, microsecond=0)) if nowt.date() == day else dtime(13, 0)
+        sig, rows, ready, ks = compute(day, at)
+        L.insert(0, f"[{day} 13시] 13시 잠정 신호: {sig} (확정 아님)")
+        L.append(f"참고 후보(엔/달러+S&P500, 매매 규칙 아님) 잠정: {candidate_signal(rows) or '확인불가'}")
+        for r in rows:
+            if "err" in r:
+                L.append(f"{r['name']}: 확인불가")
+            else:
+                arrow = "▲" if r["dir"] > 0 else "▼" if r["dir"] < 0 else "－"
+                base = "11:30" if r["name"].startswith("닛케이") else "12:00"
+                nd = 3 if "JPY" in r["name"] else 2
+                L.append(f"{r['name']}: {arrow} {base} 기준 {r['p0']:,.{nd}f} → {r['p1']:,.{nd}f} ({r['t1']:%H:%M} 시세)")
+        L.append("→ HTS·영웅문 현재가가 기준값보다 위면 상승, 아래면 하락. 셋이 모두 같은지 확인. 확정은 13:20 알림")
+        L.append("엔화 선물은 달러/엔과 방향이 반대. S&P500 선물은 월물이 다르면 가격도 다름")
     elif phase == "preview":
         nowt = datetime.now(KST)
         at = min(dtime(13, 0), nowt.time().replace(second=0, microsecond=0)) if nowt.date() == day else dtime(13, 0)
@@ -1477,7 +1493,7 @@ def main():
     ap.add_argument("--exit", action="store_true", help="15:15 청산 알림")
     ap.add_argument("--now", action="store_true", help="지금 시각 기준으로 바로 계산(테스트)")
     ap.add_argument("--console", action="store_true", help="창 없이 콘솔 출력")
-    ap.add_argument("--report", choices=["morning", "check10", "preview", "pm", "exit", "kq", "kqexit", "bigopen", "bigclose", "json"], help="알림 문장만 출력(예약 작업용), json은 그날 기록 한 줄")
+    ap.add_argument("--report", choices=["morning", "check10", "preview", "pm0", "pm", "exit", "kq", "kqexit", "bigopen", "bigclose", "json"], help="알림 문장만 출력(예약 작업용), json은 그날 기록 한 줄")
     ap.add_argument("--date", help="--report 기준 날짜 YYYY-MM-DD (테스트용)")
     ap.add_argument("--ensure", action="store_true", help="창이 꺼져 있으면 다시 열기(자동 재시작 점검용)")
     a = ap.parse_args()

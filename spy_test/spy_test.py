@@ -441,7 +441,7 @@ def phone_on():
 
 def phone_send(title, lines):
     """신호 문구만 보낸다. 실패해도 예외를 내지 않는다."""
-    topic = phone_topic()
+    topic, url = phone_topic(), PHONE_URL
     if not topic:
         return False
     text = "\n".join(["[시험용] 매매 기준이 아닙니다. 영웅문에서 확인하세요."] + lines)
@@ -449,7 +449,7 @@ def phone_send(title, lines):
     for wait in (0, 3, 10):
         time.sleep(wait)
         try:
-            with urllib.request.urlopen(urllib.request.Request(PHONE_URL, body), timeout=10):
+            with urllib.request.urlopen(urllib.request.Request(url, body), timeout=10):
                 log("휴대폰 전송 완료")
                 return True
         except Exception as e:

@@ -571,10 +571,25 @@ def keys_window():
     tk.Label(root, text="키는 이 PC에만 암호화되어 저장됩니다. 채팅에는 올리지 마세요.",
              font=("맑은 고딕", 10)).pack(pady=(14, 6))
     entries = []
+
+    def paste(entry):
+        try:
+            text = root.clipboard_get().strip()
+        except tk.TclError:
+            msg.config(text="복사된 내용이 없습니다. 키 파일에서 먼저 복사해 주세요.")
+            return
+        entry.delete(0, "end")
+        entry.insert(0, text)
+        msg.config(text="")
+
     for name in ("앱 키 (App Key)", "시크릿 키 (Secret Key)"):
         tk.Label(root, text=name, font=("맑은 고딕", 10), anchor="w").pack(fill="x", padx=20)
-        e = tk.Entry(root, show="*", width=60)
-        e.pack(padx=20, pady=(0, 6))
+        row = tk.Frame(root)
+        row.pack(fill="x", padx=20, pady=(0, 6))
+        e = tk.Entry(row, show="*")
+        e.pack(side="left", fill="x", expand=True)
+        # 한글 입력 상태에서는 Ctrl+V가 듣지 않으므로 버튼으로도 넣을 수 있게 한다
+        tk.Button(row, text="붙여넣기", font=("맑은 고딕", 9), command=lambda e=e: paste(e)).pack(side="left", padx=(6, 0))
         entries.append(e)
     msg = tk.Label(root, font=("맑은 고딕", 10), fg="#b00", wraplength=480, justify="left")
 

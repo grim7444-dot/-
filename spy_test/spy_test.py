@@ -178,7 +178,10 @@ def number(text):
 
 
 def delay_seconds(received, hhmmss):
-    """받은 시각 - 체결 시각(초). 체결 시각이 한국/미국 어느 시간이든 되도록 1시간 단위 차이는 버린다."""
+    """받은 시각 - 체결 시각(초). 체결 시각이 한국/미국 어느 시간이든 되도록 1시간 단위 차이는 버린다.
+
+    키움이 체결 시각을 분까지만 주는 것으로 보여(초가 늘 00) 60 미만은 '1분 미만'이라는 뜻일 뿐이다.
+    """
     try:
         s = str(hhmmss).zfill(6)
         sent = int(s[2:4]) * 60 + int(s[4:6])
@@ -675,7 +678,7 @@ def check(seconds=60):
         return False
     d = [x[4] for x in ticks if x[4] is not None]
     print(f"\n결과: 정상 ({feed.server}). 체결 {len(ticks)}건, 마지막 가격 {ticks[-1][1]:.2f}달러"
-          + (f", 지연 약 {max(0, statistics.median(d)):.0f}초" if d else ""))
+          + ((", 지연 1분 미만" if statistics.median(d) < 60 else f", 지연 약 {statistics.median(d) / 60:.0f}분") if d else ""))
     return True
 
 

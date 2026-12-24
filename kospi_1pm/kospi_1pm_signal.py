@@ -85,6 +85,35 @@ def intraday(ticker, day):
     return df[df.index.date == day]
 
 
+def daily_filled(ticker):
+    """최근 1년 일봉(index = 날짜). Yahoo 일봉에서 빠진 최근 거래일은 시간봉으로 채운다.
+    KRX 시간봉은 종가 동시호가 전에 끝나므로, 최근 두 거래일이면 Yahoo가 따로 주는 현재가·전일 종가를 쓴다."""
+    t = yf.Ticker(ticker)
+    d = t.history(period="1y", interval="1d", auto_adjust=False).dropna(subset=["Open", "Close"])
+    if d.empty:
+        return None
+    d.index = d.index.tz_localize(None).date
+    h = t.history(period="1mo", interval="60m", auto_adjust=False).dropna(subset=["Open", "Close"])
+    if h.empty:
+        raise RuntimeError(f"{ticker} 시간봉 없음 - 일봉에 빠진 날이 있는지 확인 불가")
+    days = h.groupby(h.index.date).agg({"Open": "first", "Close": "last"})
+    missing = [x for x in days.index if x > d.index[0] and x not in set(d.index)]
+    if not missing:
+        return d
+    t.history(period="1d", interval="1m", auto_adjust=False)   # 현재가·전일 종가(메타데이터) 갱신
+    meta = t.history_metadata or {}
+    mt = meta.get("regularMarketTime")
+    if hasattr(mt, "date"):
+        before = [x for x in set(days.index) | set(d.index) if x < mt.date()]
+        for x, px in ((mt.date(), meta.get("regularMarketPrice")),
+                      (max(before, default=None), meta.get("chartPreviousClose"))):
+            if x in missing and px and abs(px / days.loc[x, "Close"] - 1) < 0.01:   # 엉뚱한 날의 값이면 쓰지 않음
+                days.loc[x, "Close"] = px
+    for x in missing:
+        d.loc[x, ["Open", "Close"]] = days.loc[x, ["Open", "Close"]].values
+    return d.sort_index()
+
+
 def price_at(df, t):
     """시각 t(KST)에 알 수 있는 가격 = t 이전에 시작한 마지막 봉의 종가."""
     sub = df[df.index.time < t]
@@ -440,11 +469,10 @@ BIG_BP = 8.0
 
 
 def us_last_two(ticker, day):
-    df = yf.Ticker(ticker).history(period="1mo", interval="1d", auto_adjust=False)
-    s = df.Close.dropna()
-    s.index = [d.date() for d in s.index]
-    s = s[[d < day for d in s.index]]
-    return s
+    df = daily_filled(ticker)
+    if df is None:
+        raise RuntimeError(f"{ticker} 일봉 없음")
+    return df.Close[[d < day for d in df.index]]
 
 
 def compute_morning(day):
@@ -567,8 +595,9 @@ def kq_signal(day, at=KQ_AT):
     if k.empty:
         return None
     now, t = price_at(k, at)
-    d = yf.Ticker(KQ_PROXY).history(period="15d", interval="1d", auto_adjust=False)
-    d.index = d.index.tz_convert(KST).date
+    d = daily_filled(KQ_PROXY)
+    if d is None:
+        return None
     prev = d[d.index < day]
     if now is None or prev.empty:
         return None
@@ -604,34 +633,6 @@ def _next_tdays(d, n):
         if _is_tday(d):
             out.append(d)
     return out
-
-
-def daily_filled(ticker):
-    """최근 1년 일봉(index = 날짜). Yahoo 일봉에서 빠진 최근 거래일은 시간봉으로 채운다.
-    KRX 시간봉은 종가 동시호가 전에 끝나므로, 직전 거래일이면 Yahoo의 전일 종가를 쓴다."""
-    t = yf.Ticker(ticker)
-    d = t.history(period="1y", interval="1d", auto_adjust=False)
-    if d.empty:
-        return None
-    d.index = d.index.tz_localize(None).date
-    h = t.history(period="1mo", interval="60m", auto_adjust=False).dropna(subset=["Open", "Close"])
-    if h.empty:
-        raise RuntimeError(f"{ticker} 시간봉 없음 - 일봉에 빠진 날이 있는지 확인 불가")
-    days = h.groupby(h.index.date).agg({"Open": "first", "Close": "last"})
-    missing = [x for x in days.index if x > d.index[0] and x not in set(d.index)]
-    if not missing:
-        return d
-    t.history(period="1d", interval="1m", auto_adjust=False)   # 전일 종가(메타데이터) 갱신
-    meta = t.history_metadata or {}
-    pc, mt = meta.get("chartPreviousClose"), meta.get("regularMarketTime")
-    if pc and hasattr(mt, "date"):
-        before = [x for x in set(days.index) | set(d.index) if x < mt.date()]
-        prev = max(before) if before else None
-        if prev in missing and abs(pc / days.loc[prev, "Close"] - 1) < 0.01:   # 엉뚱한 날의 값이면 쓰지 않음
-            days.loc[prev, "Close"] = pc
-    for x in missing:
-        d.loc[x, ["Open", "Close"]] = days.loc[x, ["Open", "Close"]].values
-    return d.sort_index()
 
 
 def big_status(day):

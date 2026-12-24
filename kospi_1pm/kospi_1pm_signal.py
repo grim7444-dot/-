@@ -606,16 +606,42 @@ def _next_tdays(d, n):
     return out
 
 
+def daily_filled(ticker):
+    """최근 1년 일봉(index = 날짜). Yahoo 일봉에서 빠진 최근 거래일은 시간봉으로 채운다.
+    KRX 시간봉은 종가 동시호가 전에 끝나므로, 직전 거래일이면 Yahoo의 전일 종가를 쓴다."""
+    t = yf.Ticker(ticker)
+    d = t.history(period="1y", interval="1d", auto_adjust=False)
+    if d.empty:
+        return None
+    d.index = d.index.tz_localize(None).date
+    h = t.history(period="1mo", interval="60m", auto_adjust=False).dropna(subset=["Open", "Close"])
+    if h.empty:
+        raise RuntimeError(f"{ticker} 시간봉 없음 - 일봉에 빠진 날이 있는지 확인 불가")
+    days = h.groupby(h.index.date).agg({"Open": "first", "Close": "last"})
+    missing = [x for x in days.index if x > d.index[0] and x not in set(d.index)]
+    if not missing:
+        return d
+    t.history(period="1d", interval="1m", auto_adjust=False)   # 전일 종가(메타데이터) 갱신
+    meta = t.history_metadata or {}
+    pc, mt = meta.get("chartPreviousClose"), meta.get("regularMarketTime")
+    if pc and hasattr(mt, "date"):
+        before = [x for x in set(days.index) | set(d.index) if x < mt.date()]
+        prev = max(before) if before else None
+        if prev in missing and abs(pc / days.loc[prev, "Close"] - 1) < 0.01:   # 엉뚱한 날의 값이면 쓰지 않음
+            days.loc[prev, "Close"] = pc
+    for x in missing:
+        d.loc[x, ["Open", "Close"]] = days.loc[x, ["Open", "Close"]].values
+    return d.sort_index()
+
+
 def big_status(day):
     """day 기준 A·B·D 상태. 저장 없이 최근 일봉으로 매번 다시 계산.
     반환: dict(today=날짜 데이터 있음 여부, entries=[(규칙, 진입시점, 청산일)], holds=[(규칙, 진입일, 청산일, 손익%)],
                exits=[(규칙, 진입일, 손익%)], vals=판단 숫자, ...)"""
-    k = yf.Ticker(BIG_KR).history(period="1y", interval="1d", auto_adjust=False)
-    sp = yf.Ticker("^GSPC").history(period="1y", interval="1d", auto_adjust=False)
-    if k.empty or sp.empty:
+    k = daily_filled(BIG_KR)
+    sp = daily_filled("^GSPC")
+    if k is None or sp is None:
         return None
-    k.index = k.index.tz_localize(None).date
-    sp.index = sp.index.tz_localize(None).date
     k = k[[d <= day for d in k.index]]
     k = k[~k.index.duplicated(keep="last")]
     spr = sp.Close.pct_change()

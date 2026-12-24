@@ -1,0 +1,39 @@
+name: spy_test
+on:
+  push:
+    paths: ["spy_test/**", ".github/workflows/spy_test.yml"]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: spy_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt websockets
+      - run: python -X utf8 -m unittest -v test_spy_test
+      - name: Installer on a PC without Python, then again with it (key window and connection test are stubbed)
+        shell: pwsh
+        env:
+          SPY_TEST_NO_PAUSE: "1"
+        run: |
+          Remove-Item HKCU:\Software\Python, HKLM:\Software\Python -Recurse -Force -ErrorAction SilentlyContinue
+          $d = Join-Path $env:RUNNER_TEMP "시험 폴더"
+          Copy-Item . $d -Recurse
+          Set-Content (Join-Path $d "spy_test.py") "import sys, tkinter, websocket; print('stub', sys.version, sys.argv[1:])"
+          foreach ($i in 1, 2) {
+            cmd /c "`"$d\install_windows.bat`"" | Tee-Object -Variable out
+            if ($LASTEXITCODE -ne 0) { throw "installer failed" }
+            $downloaded = [bool]($out -match "python.org")
+            if ($downloaded -ne ($i -eq 1)) { throw "run ${i}: downloaded=$downloaded" }
+          }
+          $t = Get-ScheduledTask -TaskName SPY_1PM_Test
+          $t.Actions | Format-List Execute, Arguments
+          if (-not (Test-Path $t.Actions[0].Execute)) { throw "pythonw not found" }
+          if ($t.Settings.DisallowStartIfOnBatteries) { throw "battery setting" }

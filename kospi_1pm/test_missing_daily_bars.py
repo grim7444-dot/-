@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""큰 기회 규칙: Yahoo 일봉에 거래일이 빠졌을 때의 계산. 실행: python -m unittest -v (이 폴더에서)"""
+"""Yahoo 일봉에 거래일이 빠졌을 때의 신호 계산. 실행: python -m unittest -v (이 폴더에서)"""
 import unittest
 from datetime import date
 from unittest import mock
@@ -78,6 +78,53 @@ class MissingDailyBar(unittest.TestCase):
     def test_fails_loudly_when_days_cannot_be_checked(self):
         with self.assertRaisesRegex(RuntimeError, "시간봉"):
             self.status(hourly_empty=True)
+
+
+def one(tz, last_rows, hours, prev, at, price):
+    return FakeTicker(daily(tz, last_rows), hourly(tz, hours),
+                      dict(chartPreviousClose=prev, regularMarketTime=pd.Timestamp(at, tz=tz), regularMarketPrice=price))
+
+
+class MorningSignalMissingBar(unittest.TestCase):
+    """08:35. 전날(12/22) 일봉이 빠짐. 12/21만 보면 나스닥 +1%·금리 +5bp → 매도로 잘못 나온다."""
+    def compute(self):
+        us = {"2026-12-21": (100, 101.0)}
+        t = {"^NDX": one(NY, us, {"2026-12-21": (100, 101.0), "2026-12-22": (101, 100.0)}, 101.0, "2026-12-22 17:15", 100.0),
+             "^TNX": one(NY, {"2026-12-21": (100, 100.05)}, {"2026-12-21": (100, 100.05), "2026-12-22": (100, 100.0)},
+                         100.05, "2026-12-22 14:00", 100.0),
+             "^KS11": one(SEOUL, {"2026-12-21": (100, 100.0)}, {"2026-12-21": (100, 100.0), "2026-12-22": (100, 98.5)},
+                          100.0, "2026-12-22 15:30", 98.0)}
+        with mock.patch.object(m.yf, "Ticker", side_effect=t.__getitem__):
+            return m.compute_morning(DAY)
+
+    def test_signal_uses_last_night(self):
+        r = self.compute()
+        self.assertEqual((r["us_date"], r["signal"]), (date(2026, 12, 22), "매수"))
+
+    def test_previous_korea_day_uses_official_close(self):
+        # 장 시작 전에는 빠진 날이 Yahoo의 '현재' 거래일이다. 시간봉 종가 98.5가 아니라 98.0
+        r = self.compute()
+        self.assertAlmostEqual(r["kr_ret"], -0.02)
+        self.assertIsNotNone(r["warn"])
+
+
+class KosdaqMissingBar(unittest.TestCase):
+    def test_compares_with_official_previous_close(self):
+        # 12/21 종가 90이나 시간봉 종가 99.6과 비교하면 매수로 잘못 나온다
+        t = one(SEOUL, {"2026-12-21": (90, 90.0)}, {"2026-12-21": (90, 90.0), "2026-12-22": (99, 99.6)},
+                100.0, "2026-12-23 15:16", 99.8)
+        k = pd.DataFrame({"Close": [99.8]}, index=pd.DatetimeIndex(["2026-12-23 15:15"]).tz_localize(SEOUL))
+        with mock.patch.object(m.yf, "Ticker", return_value=t), mock.patch.object(m, "intraday", return_value=k):
+            r = m.kq_signal(DAY)
+        self.assertEqual((r["prev"], r["signal"]), (100.0, "매도"))
+
+
+class EmptyDailyRow(unittest.TestCase):
+    def test_row_without_close_is_filled(self):
+        t = one(SEOUL, {"2026-12-21": (100, 100), "2026-12-22": (100, float("nan"))},
+                {"2026-12-21": (100, 100), "2026-12-22": (100, 99.5)}, 99.4, "2026-12-23 09:10", 101)
+        with mock.patch.object(m.yf, "Ticker", return_value=t):
+            self.assertAlmostEqual(m.daily_filled("X").Close[date(2026, 12, 22)], 99.4)
 
 
 if __name__ == "__main__":

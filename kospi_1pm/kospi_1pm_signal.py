@@ -1616,6 +1616,24 @@ def report(phase, day=None):
 
 
 # ------------------------------------------------------------------ main
+def bot_signal(kind, day):
+    """키움 봇(kiwoom_bot.py)이 쓰는 신호 한 줄(JSON용 dict). side는 '매수'/'매도'/None."""
+    if kind == "morning":
+        m = compute_morning(day)
+        if m["signal"] in ("매수", "매도"):
+            side, grade = m["signal"], "정식"
+        elif m.get("weak"):
+            side, grade = m["weak"], "보조"
+        else:
+            side, grade = None, None
+        info = f"나스닥100 {m['ndx']*100:+.2f}%, 미 10년물 {m['bp']:+.1f}bp ({m['us_date']})"
+        return dict(kind=kind, ready=True, side=side, grade=grade, info=info, warn=m.get("warn"))
+    sig, rows, ready, ks = compute(day, dtime(13, 0))
+    info = ", ".join(f"{r['name']} {r['chg']*100:+.3f}%" if "chg" in r else f"{r['name']} {r.get('err', '?')}" for r in rows)
+    side = sig if sig in ("매수", "매도") else None
+    return dict(kind=kind, ready=bool(ready), side=side, grade="정식" if side else None, info=info, warn=None)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--once", action="store_true", help="13시 신호 창 한 번만")
@@ -1624,9 +1642,16 @@ def main():
     ap.add_argument("--console", action="store_true", help="창 없이 콘솔 출력")
     ap.add_argument("--report", choices=["morning", "check10", "preview", "pm0", "pm", "exit", "kq", "kqexit", "close", "bigopen", "bigclose", "json"], help="알림 문장만 출력(예약 작업용), json은 그날 기록 한 줄")
     ap.add_argument("--date", help="--report 기준 날짜 YYYY-MM-DD (테스트용)")
+    ap.add_argument("--bot-signal", choices=["morning", "pm"], help="키움 봇용 신호 JSON 한 줄")
     ap.add_argument("--ensure", action="store_true", help="창이 꺼져 있으면 다시 열기(자동 재시작 점검용)")
     a = ap.parse_args()
 
+    if a.bot_signal:
+        import json as _json
+        from datetime import date as _date
+        dd = _date.fromisoformat(a.date) if a.date else datetime.now(KST).date()
+        print(_json.dumps(bot_signal(a.bot_signal, dd), ensure_ascii=False, default=str))
+        return
     if a.report:
         from datetime import date as _date
         dd = _date.fromisoformat(a.date) if a.date else datetime.now(KST).date()

@@ -73,7 +73,7 @@ PRICE_STALE_SEC = 30
 def load_settings():
     cfg = dict(DEFAULTS)
     try:
-        with open(SETTINGS_FILE, encoding="utf-8") as f:
+        with open(SETTINGS_FILE, encoding="utf-8-sig") as f:     # 메모장·PowerShell이 붙이는 BOM 허용
             cfg.update(json.load(f))
     except FileNotFoundError:
         save_settings(cfg)
@@ -430,7 +430,16 @@ def run_kiwoom():
     if cfg["code"] != code:
         cfg["code"] = code
         save_settings(cfg)
-    acc = cfg["account"] if cfg["account"] in accs else (accs[0] if accs else "")
+    acc = cfg["account"] if cfg["account"] in accs else ""
+    if not acc and len(accs) == 1:
+        acc = accs[0]
+    elif not acc:
+        acc, ok = QInputDialog.getItem(win, "계좌", "선물옵션 계좌를 고르세요 (모의투자면 모의 선물옵션 계좌):", accs, 0, False)
+        if not ok:
+            return
+    if cfg["account"] != acc:
+        cfg["account"] = acc
+        save_settings(cfg)
 
     live = cfg["mode"] == "live"
     if live and not server_mock and not cfg.get("allow_real"):

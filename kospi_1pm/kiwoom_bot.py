@@ -375,8 +375,8 @@ def run_kiwoom():
     app = QApplication(sys.argv)
     win = QWidget()
     win.setWindowTitle("미니코스피 봇")
-    win.setWindowFlags(win.windowFlags() | Qt.WindowStaysOnTopHint)
-    status = QLabel("키움 로그인 중…")
+    status = QLabel("키움 로그인 중… 키움 로그인 창이 안 보이면 작업 표시줄이나 Alt+Tab에서 찾으세요")
+    status.setWordWrap(True)
     status.setStyleSheet("font-size:15px;font-weight:bold")
     pos = QLabel("")
     logbox = QTextEdit()
@@ -403,7 +403,11 @@ def run_kiwoom():
         login["err"] = err
         loop.quit()
     ocx.OnEventConnect.connect(on_connect)
-    ocx.dynamicCall("CommConnect()")
+    ret = ocx.dynamicCall("CommConnect()")
+    if ret != 0:
+        QMessageBox.critical(win, "로그인", f"키움 로그인 창을 열지 못했습니다 (코드 {ret}).\n"
+                             "다른 OpenAPI 프로그램(KOA Studio 등)을 닫고 다시 실행하세요.")
+        return
     loop.exec_()
     if login.get("err") != 0:
         QMessageBox.critical(win, "로그인 실패", f"키움 로그인 실패 (코드 {login.get('err')})")
@@ -486,6 +490,8 @@ def run_kiwoom():
     ocx.OnReceiveMsg.connect(lambda scr, rq, tr, msg: notify(f"키움: {msg}"))
     ocx.dynamicCall("SetRealReg(QString, QString, QString, QString)", "1000", code, "10", "0")
 
+    win.setWindowFlags(win.windowFlags() | Qt.WindowStaysOnTopHint)     # 로그인 뒤에만 항상 위
+    win.show()
     mode_txt = ("실제 주문" if live else "기록만 (주문 안 냄)") + (" · 키움 모의투자 서버" if server_mock else " · 실전 서버")
     notify(f"시작: {name} ({code}) · 계좌 {acc[:4]}**** · {mode_txt}")
 
